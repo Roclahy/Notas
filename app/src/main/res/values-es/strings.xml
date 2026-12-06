@@ -371,4 +371,8 @@
     <string name="notas_wifi_only">Copiar solo con Wi-Fi</string>
     <string name="google_drive_quota_full">Google Drive está lleno. Libera espacio para seguir haciendo copias.</string>
     <string name="google_drive_photos_pending">Texto respaldado · fotos sin incluir (usa «Copia ahora (con imágenes)»)</string>
+    <string name="section_today">Hoy</string>
+    <string name="section_yesterday">Ayer</string>
+    <string name="section_previous_7">Últimos 7 días</string>
+    <string name="section_previous_30">Últimos 30 días</string>
 </resources>
