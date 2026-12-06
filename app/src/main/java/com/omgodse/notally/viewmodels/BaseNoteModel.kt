@@ -294,10 +294,26 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 val baseNoteCursor = database.query("BaseNote", null, null, null, null, null, null)
 
                 val labels = convertCursorToList(labelCursor) { cursor -> convertCursorToLabel(cursor) }
-                val previousIds = ArrayList<Long>()
-                val baseNotes = convertCursorToList(baseNoteCursor) { cursor ->
-                    previousIds.add(cursor.getLong(cursor.getColumnIndexOrThrow("id")))
+                val backupIds = ArrayList<Long>()
+                val backupNotes = convertCursorToList(baseNoteCursor) { cursor ->
+                    backupIds.add(cursor.getLong(cursor.getColumnIndexOrThrow("id")))
                     convertCursorToBaseNote(cursor)
+                }
+                // Restaurar sobre un teléfono que ya tiene esas notas no debe duplicarlas:
+                // se omiten las que ya existen con el mismo contenido.
+                fun contentKey(n: com.omgodse.notally.room.BaseNote) =
+                    listOf(n.type, n.folder, n.title, n.body, n.timestamp, n.labels,
+                        n.items.map { it.body to it.checked }).toString()
+                val existingByKey = baseNoteDao.getAllForSync().associate { contentKey(it) to it.id }
+                val skippedIds = HashMap<Long, Long>()
+                val previousIds = ArrayList<Long>()
+                val baseNotes = ArrayList<com.omgodse.notally.room.BaseNote>()
+                backupNotes.forEachIndexed { index, note ->
+                    val existingId = existingByKey[contentKey(note)]
+                    if (existingId == null) {
+                        previousIds.add(backupIds[index])
+                        baseNotes.add(note)
+                    } else skippedIds[backupIds[index]] = existingId
                 }
                 val pinHashes = EncryptedBackups.readNotePins(zipFile)
 
@@ -323,7 +339,13 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 // Restaurar una sola vez los fondos compartidos. Las carpetas
                 // y las notas se enlazan a nuevos nombres aleatorios locales.
-                val wallpaperNames = (notebooks.map { it.wallpaperName } +
+                val existingFolders = this@BaseNoteModel.database.getNotebookFolderDao().listOnce()
+                val reusedFolder = notebooks.associate { folder ->
+                    folder.id to existingFolders.firstOrNull {
+                        it.name == folder.name && it.passwordHash == folder.passwordHash }?.id
+                }
+                val newFolders = notebooks.filter { reusedFolder[it.id] == null }
+                val wallpaperNames = (newFolders.map { it.wallpaperName } +
                     baseNotes.map { it.wallpaperName }).filter { it.isNotBlank() }.distinct()
                 val wallpaperRemap = HashMap<String, String>()
                 val wallpaperRoot = File(app.filesDir, "SecureMedia/Wallpapers")
@@ -338,7 +360,8 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 }
 
                 val remap = HashMap<Long, Long>()
-                for (folder in notebooks) {
+                reusedFolder.forEach { (oldId, existingId) -> if (existingId != null) remap[oldId] = existingId }
+                for (folder in newFolders) {
                     val newId = this@BaseNoteModel.database.getNotebookFolderDao()
                         .insert(folder.copy(id = 0L,
                             wallpaperName = wallpaperRemap[folder.wallpaperName] ?: ""))
@@ -410,7 +433,7 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                     val converted = note.spans.map { span ->
                         when {
                             span.link && RoseInternalLinks.parse(span.url) != null ->
-                                span.copy(url = RoseInternalLinks.remap(span.url, noteIdMap, remap))
+                                span.copy(url = RoseInternalLinks.remap(span.url, noteIdMap + skippedIds, remap))
                             span.imageName != null && imageNameMap.containsKey(span.imageName) ->
                                 span.copy(imageName = imageNameMap[span.imageName])
                             else -> span
