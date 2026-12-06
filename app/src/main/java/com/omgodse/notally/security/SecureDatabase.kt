@@ -94,7 +94,8 @@ object SecureDatabase {
         val portable = File.createTempFile("rose_portable_", ".db", app.cacheDir)
         try {
             // El respaldo es snapshot coherente (VACUUM INTO), sin WAL colgante.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // VACUUM INTO exige SQLite 3.27; Android 10 incluye la 3.22.
                 portable.delete()
                 val escaped = portable.absolutePath.replace("'", "''")
                 room.openHelper.writableDatabase.execSQL("VACUUM INTO '$escaped'")

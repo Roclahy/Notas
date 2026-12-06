@@ -660,6 +660,10 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
         }
         if (ids.isNotEmpty()) {
             WidgetProvider.sendBroadcast(app, ids)
+            // El hash del PIN de una nota eliminada no debe sobrevivir ni viajar en las copias.
+            ids.forEach { id ->
+                if (PinSecurity.noteLocked(app, id)) PinSecurity.removeNotePin(app, id)
+            }
         }
         if (reminderIds.isNotEmpty()) {
             ReminderReceiver.deleteReminders(app, manager, reminderIds)

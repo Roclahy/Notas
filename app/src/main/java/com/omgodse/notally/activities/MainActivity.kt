@@ -146,17 +146,42 @@ class MainActivity : NotasBaseActivity() {
     private fun setupSyncStatus() {
         fun refresh() {
             if (navController.currentDestination?.id != R.id.Notes) return
-            val complete = model.allNotes.value?.let { RoseDriveState.allSynced(this, it) } ?: false
-            binding.SyncStatus.setImageResource(if (complete) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
-            binding.SyncStatus.imageTintList = ColorStateList.valueOf(
-                if (complete) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
-            binding.SyncStatus.contentDescription =
-                getString(if (complete) R.string.sync_up_to_date else R.string.sync_pending)
+            refreshSyncIcon()
         }
         model.allNotes.observe(this) { refresh() }
         RoseDriveState.revision.observe(this) { refresh() }
         binding.SyncStatus.setOnClickListener { requestManualBackup() }
         refresh()
+    }
+
+    private var syncIconJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * El cálculo compara huellas de todas las notas y consulta carpetas: se hace
+     * fuera del hilo principal y solo se pinta el resultado más reciente.
+     */
+    private fun refreshSyncIcon() {
+        val notes = model.allNotes.value ?: return
+        syncIconJob?.cancel()
+        syncIconJob = lifecycleScope.launch {
+            val (complete, photosPending) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                RoseDriveState.allSynced(this@MainActivity, notes) to
+                    RoseDriveState.photosPending(this@MainActivity, notes)
+            }
+            binding.SyncStatus.setImageResource(
+                if (complete) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
+            binding.SyncStatus.imageTintList = ColorStateList.valueOf(
+                when {
+                    !complete -> 0xFF98989D.toInt()
+                    photosPending -> 0xB3F1C45B.toInt() // texto al día, fotos pendientes
+                    else -> 0xFFF1C45B.toInt()
+                })
+            binding.SyncStatus.contentDescription = getString(when {
+                !complete -> R.string.sync_pending
+                photosPending -> R.string.google_drive_photos_pending
+                else -> R.string.sync_up_to_date
+            })
+        }
     }
 
     private fun activeScreen(): androidx.fragment.app.Fragment? =
@@ -981,15 +1006,7 @@ class MainActivity : NotasBaseActivity() {
                 }
             }
             R.id.Notes -> {
-                val complete = model.allNotes.value?.let {
-                    RoseDriveState.allSynced(this, it)
-                } ?: false
-                binding.SyncStatus.setImageResource(
-                    if (complete) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
-                binding.SyncStatus.imageTintList = ColorStateList.valueOf(
-                    if (complete) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
-                binding.SyncStatus.contentDescription = getString(
-                    if (complete) R.string.sync_up_to_date else R.string.sync_pending)
+                refreshSyncIcon()
                 binding.SyncStatus.setOnClickListener { requestManualBackup() }
             }
         }

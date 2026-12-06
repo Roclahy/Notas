@@ -20,6 +20,7 @@ import com.omgodse.notally.room.IdReminder
 import com.omgodse.notally.room.NotallyDatabase
 import com.omgodse.notally.room.Reminder
 import com.omgodse.notally.room.Type
+import com.omgodse.notally.security.PinSecurity
 import java.util.Calendar
 import kotlin.math.min
 
@@ -94,17 +95,24 @@ class ReminderReceiver : BroadcastReceiver() {
             builder.setShowWhen(true)
             builder.setAutoCancel(true)
 
-            val title = baseNote.title
+            val protectedFolder = baseNote.notebookId.takeIf { it > 0L }?.let {
+                NotallyDatabase.getDatabase(context.applicationContext as Application)
+                    .getNotebookFolderDao().getNow(it)?.passwordHash?.isNotBlank() == true
+            } ?: false
+            // Una nota con PIN o en carpeta protegida no revela su contenido
+            // en la pantalla de bloqueo.
+            val hidden = PinSecurity.noteLocked(context, baseNote.id) || protectedFolder
+            val title = if (hidden) "" else baseNote.title
             val body: String
             val empty: String
             when (baseNote.type) {
                 Type.NOTE -> {
-                    body = baseNote.body
-                    empty = context.getString(R.string.empty_note)
+                    body = if (hidden) "" else baseNote.body
+                    empty = context.getString(if (hidden) R.string.locked_note else R.string.empty_note)
                 }
                 Type.LIST -> {
-                    body = Operations.getBody(baseNote.items)
-                    empty = context.getString(R.string.empty_list)
+                    body = if (hidden) "" else Operations.getBody(baseNote.items)
+                    empty = context.getString(if (hidden) R.string.locked_note else R.string.empty_list)
                 }
             }
             if (title.isNotEmpty() || body.isNotEmpty()) {
@@ -114,7 +122,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (body.isNotEmpty()) {
                     builder.setContentText(body)
                     val style = Notification.BigTextStyle()
-                    style.bigText(baseNote.body)
+                    style.bigText(body)
                     builder.setStyle(style)
                 }
             } else builder.setContentTitle(empty)

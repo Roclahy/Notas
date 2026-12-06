@@ -367,4 +367,7 @@
     </plurals>
     <string name="notas_notes_moved">Notes moved to folder</string>
     <string name="notas_color_intelligent">Intelligent · Photo’s dominant color</string>
+    <string name="notas_wifi_only">Back up only over Wi-Fi</string>
+    <string name="google_drive_quota_full">Google Drive is full. Free up space to keep backing up.</string>
+    <string name="google_drive_photos_pending">Text backed up · photos not included (use "Back up now (with images)")</string>
 </resources>

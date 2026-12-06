@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.appcompat.app.AppCompatDelegate
+import com.omgodse.notally.backup.BackupMediaPolicy
 import com.omgodse.notally.backup.BackupScheduler
 import com.omgodse.notally.backup.RoseDriveState
 import com.omgodse.notally.room.NotallyDatabase
@@ -87,6 +88,8 @@ class NotallyApplication : Application() {
                     network: Network, capabilities: NetworkCapabilities
                 ) {
                     if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                        (!BackupMediaPolicy.wifiOnly(this@NotallyApplication) ||
+                            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) &&
                         RoseDriveState.enabled(this@NotallyApplication) &&
                         RoseDriveState.isWaitingForConnection(this@NotallyApplication)) {
                         CoroutineScope(Dispatchers.IO).launch {

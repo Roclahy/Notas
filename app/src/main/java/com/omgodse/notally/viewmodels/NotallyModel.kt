@@ -32,6 +32,7 @@ import com.omgodse.notally.ReminderReceiver
 import com.omgodse.notally.image.Event
 import com.omgodse.notally.image.ImageError
 import com.omgodse.notally.miscellaneous.IO
+import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.security.SecureMedia
 import com.omgodse.notally.miscellaneous.Operations
 import com.omgodse.notally.miscellaneous.applySpans
@@ -374,6 +375,7 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
 
     suspend fun deleteBaseNote() {
         withContext(Dispatchers.IO) { baseNoteDao.delete(id) }
+        if (PinSecurity.noteLocked(app, id)) PinSecurity.removeNotePin(app, id)
         WidgetProvider.sendBroadcast(app, id)
         val attachments = ArrayList(images.value + audios.value)
         if (attachments.isNotEmpty()) {
@@ -441,10 +443,20 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun getBaseNote(): BaseNote {
-        val spans = getFilteredSpans(body)
         val body = this.body.trimEnd().toString()
+        val spans = clampSpans(getFilteredSpans(this.body), body.length)
         val items = this.items.filter { item -> item.body.isNotBlank() }
         return BaseNote(id, type, folder, color.value, title, pinned.value, timestamp, labels.value, body, spans, items, images.value, audios.value, reminder.value, notebookId, wallpaperName)
+    }
+
+    /** El texto se recorta al guardar: ningún estilo puede quedar fuera de rango. */
+    private fun clampSpans(spans: ArrayList<SpanRepresentation>, length: Int): ArrayList<SpanRepresentation> {
+        val result = ArrayList<SpanRepresentation>(spans.size)
+        for (span in spans) {
+            if (span.start >= length) continue
+            result.add(if (span.end > length) span.copy(end = length) else span)
+        }
+        return result
     }
 
     private fun getFilteredSpans(spanned: Spanned): ArrayList<SpanRepresentation> {

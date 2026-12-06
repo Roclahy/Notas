@@ -356,4 +356,7 @@
     </plurals>
     <string name="notas_notes_moved">Notas movidas a la carpeta</string>
     <string name="notas_color_intelligent">Inteligente · Color predominante de la foto</string>
+    <string name="notas_wifi_only">Copiar solo con Wi-Fi</string>
+    <string name="google_drive_quota_full">Google Drive está lleno. Libera espacio para seguir haciendo copias.</string>
+    <string name="google_drive_photos_pending">Texto respaldado · fotos sin incluir (usa «Copia ahora (con imágenes)»)</string>
 </resources>

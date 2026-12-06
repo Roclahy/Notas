@@ -16,6 +16,10 @@ internal object RoseDriveNetwork {
     fun hasNetwork(context: Context): Boolean =
         capabilities(context)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
+    /** Wi-Fi o cualquier red sin tarifa por datos. */
+    fun isUnmetered(context: Context): Boolean =
+        capabilities(context)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+
     fun hasValidatedInternet(context: Context): Boolean =
         capabilities(context)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 }

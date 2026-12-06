@@ -35,7 +35,7 @@ object RoseDriveState {
             editor.remove(BACKED_UP).remove(BACKED_UP_SETTINGS).remove("last_upload")
                 .remove("needs_authorization").remove("last_failure").remove("uploading")
                 .remove("queued").remove("changes_during_upload")
-                .remove("waiting_for_connection").remove("last_backup_bytes")
+                .remove("waiting_for_connection").remove("last_backup_bytes").remove("photos_hash")
         }
         editor.apply()
         invalidate()
@@ -70,8 +70,16 @@ object RoseDriveState {
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
+    // Interpretar el JSON de todas las notas en cada comprobación era costoso.
+    @Volatile private var parsedCache: Pair<String, Map<Long, String>>? = null
+
     private fun previous(c: Context): Map<Long, String> {
         val encoded = prefs(c).getString(BACKED_UP, null) ?: return emptyMap()
+        parsedCache?.takeIf { it.first == encoded }?.let { return it.second }
+        return parseBackedUp(encoded).also { parsedCache = encoded to it }
+    }
+
+    private fun parseBackedUp(encoded: String): Map<Long, String> {
         return try {
             val json = JSONObject(encoded)
             val out = LinkedHashMap<Long, String>()
@@ -95,7 +103,25 @@ object RoseDriveState {
 
     fun lastBackupBytes(c: Context): Long = prefs(c).getLong("last_backup_bytes", 0L)
 
-    fun markUploaded(c: Context, recorded: Map<Long, String>, settingsHash: String, bytes: Long) {
+    /** Huella de los nombres de imagen; cambia al añadir o quitar fotos. */
+    fun photosFingerprint(notes: List<BaseNote>): String {
+        val names = notes.flatMap { note -> note.images.map { it.name } }.sorted()
+        return MessageDigest.getInstance("SHA-256")
+            .digest(names.joinToString("\n").toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    /**
+     * Hay fotos en las notas que ninguna copia de Drive contiene todavía.
+     * Las copias automáticas son solo texto: el texto puede estar sincronizado
+     * y las fotos pendientes a la vez.
+     */
+    fun photosPending(c: Context, notes: List<BaseNote>): Boolean =
+        enabled(c) && notes.any { it.images.isNotEmpty() } &&
+            prefs(c).getString("photos_hash", null) != photosFingerprint(notes)
+
+    fun markUploaded(c: Context, recorded: Map<Long, String>, settingsHash: String, bytes: Long,
+                     photosHash: String? = null) {
         val json = JSONObject()
         for ((id, hash) in recorded) json.put(id.toString(), hash)
         // Se confirma SOLO después de completar la carga cifrada a Drive.
@@ -105,6 +131,7 @@ object RoseDriveState {
             .putLong("last_backup_bytes", bytes)
             .putBoolean("needs_authorization", false)
             .putBoolean("uploading", false).putBoolean("queued", false)
+            .apply { if (photosHash != null) putString("photos_hash", photosHash) }
             .remove("last_failure").remove("waiting_for_connection").commit()
         invalidate()
     }

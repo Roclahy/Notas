@@ -19,7 +19,7 @@ import java.util.concurrent.TimeUnit
  * Google Drive: guardado inmediato en el proceso y WorkManager como respaldo duradero.
  *
  * WorkManager no garantiza la ejecución inmediata. Los cambios locales se agrupan
- * durante 3 s en un hilo de E/S propio; la petición manual empieza sin demora.
+ * durante 60 s en un hilo de E/S propio; la petición manual empieza sin demora.
  * Un trabajo persistente independiente recupera la operación si Android cierra
  * el proceso o falla la transferencia. Ninguna nueva edición cancela una subida.
  */
@@ -31,8 +31,8 @@ object BackupScheduler {
     private const val OLD_QUEUE = "Rose Google Drive encrypted uploads"
     private const val CLOUD_QUEUE = "Notas Drive encrypted uploads v2"
 
-    private const val EDIT_DEBOUNCE_SECONDS = 3L
-    private const val FALLBACK_DELAY_SECONDS = 45L
+    private const val EDIT_DEBOUNCE_SECONDS = 60L
+    private const val FALLBACK_DELAY_SECONDS = 150L
 
     private val immediate = ScheduledThreadPoolExecutor(1) { task ->
         Thread(task, "Notas-Drive-immediate").apply { isDaemon = true }
@@ -44,15 +44,21 @@ object BackupScheduler {
     private fun ready(app: Application): Boolean =
         RoseDriveState.enabled(app) && BackupSecrets.read(app) != null
 
-    private fun request(delaySeconds: Long) =
+    private fun networkConstraints(app: Application) = Constraints.Builder()
+        .setRequiredNetworkType(
+            if (BackupMediaPolicy.wifiOnly(app)) NetworkType.UNMETERED else NetworkType.CONNECTED)
+        .build()
+
+    private fun request(app: Application, delaySeconds: Long) =
         OneTimeWorkRequest.Builder(RoseDriveWorker::class.java)
             .setInputData(workDataOf("manual" to false))
+            .setConstraints(networkConstraints(app))
             .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
 
     @Synchronized
-    private fun queueImmediate(app: Application, delaySeconds: Long, manual: Boolean, includeImages: Boolean = manual || BackupMediaPolicy.includeAutomaticImages(app)) {
+    private fun queueImmediate(app: Application, delaySeconds: Long, manual: Boolean, includeImages: Boolean = BackupMediaPolicy.includeAutomaticImages(app)) {
         pendingImmediate?.cancel(false) // solo una petición pendiente; nunca interrumpe la que corre
         pendingImmediate = immediate.schedule({
             if (ready(app)) {
@@ -66,7 +72,7 @@ object BackupScheduler {
     /** Persistir la intención de respaldo sin reemplazar un Worker en ejecución. */
     private fun queueFallback(app: Application) {
         WorkManager.getInstance(app).enqueueUniqueWork(
-            CLOUD_QUEUE, ExistingWorkPolicy.KEEP, request(FALLBACK_DELAY_SECONDS))
+            CLOUD_QUEUE, ExistingWorkPolicy.KEEP, request(app, FALLBACK_DELAY_SECONDS))
     }
 
     fun schedule(app: Application, selectedUri: Uri? = null, refresh: Boolean = false) {
@@ -84,8 +90,7 @@ object BackupScheduler {
         }
         val periodic = PeriodicWorkRequest.Builder(
             RoseDriveWorker::class.java, 24, TimeUnit.HOURS)
-            .setConstraints(Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setConstraints(networkConstraints(app))
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
         wm.enqueueUniquePeriodicWork(DAILY_JOB, ExistingPeriodicWorkPolicy.UPDATE, periodic)
@@ -108,7 +113,7 @@ object BackupScheduler {
 
     /** El toque manual inicia directamente en E/S, sin retraso de WorkManager. */
     @Synchronized
-    fun force(app: Application, includeImages: Boolean = true): Boolean {
+    fun force(app: Application, includeImages: Boolean = false): Boolean {
         if (!ready(app)) return false
         if (RoseDriveState.isUploading(app)) {
             RoseDriveState.markDirty(app)
@@ -132,7 +137,7 @@ object BackupScheduler {
         queueImmediate(app, 1, false)
         WorkManager.getInstance(app).enqueueUniqueWork(
             CLOUD_QUEUE, ExistingWorkPolicy.APPEND_OR_REPLACE,
-            request(FALLBACK_DELAY_SECONDS))
+            request(app, FALLBACK_DELAY_SECONDS))
     }
 
     @Synchronized
