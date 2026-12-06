@@ -13,6 +13,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Observer
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -125,9 +126,12 @@ class Settings : Fragment() {
             else -> getString(R.string.google_drive_pending)
         }
         val bytes = RoseDriveState.lastBackupBytes(context)
-        binding.AutoBackup.Value.text = if (bytes > 0L) {
+        val withSize = if (bytes > 0L) {
             status + " · " + android.text.format.Formatter.formatShortFileSize(context, bytes)
         } else status
+        val photosPending = model.allNotes.value?.let { RoseDriveState.photosPending(context, it) } ?: false
+        binding.AutoBackup.Value.text = if (photosPending && RoseDriveState.lastUpload(context) > 0L)
+            withSize + "\n" + getString(R.string.google_drive_photos_pending) else withSize
         binding.AutoBackup.root.setOnClickListener {
             if (!enabled || RoseDriveState.needsAuthorization(requireContext())) {
                 connectGoogleDrive()
@@ -139,6 +143,8 @@ class Settings : Fragment() {
                         getString(R.string.notas_backup_manual_no_images),
                         getString(R.string.notas_auto_images) + ": " +
                             (if (BackupMediaPolicy.includeAutomaticImages(requireContext())) "✓" else "—"),
+                        getString(R.string.notas_wifi_only) + ": " +
+                            (if (BackupMediaPolicy.wifiOnly(requireContext())) "✓" else "—"),
                         getString(R.string.google_drive_restore),
                         getString(R.string.google_drive_disconnect)
                     )) { _, choice ->
@@ -156,7 +162,14 @@ class Settings : Fragment() {
                                 BackupScheduler.changed(requireActivity().application)
                                 updateDriveRow(binding)
                             }
-                            3 -> restoreFromGoogleDrive()
+                            3 -> {
+                                val now = BackupMediaPolicy.wifiOnly(requireContext())
+                                BackupMediaPolicy.setWifiOnly(requireContext(), !now)
+                                // Reaplicar las restricciones de red de los trabajos programados.
+                                BackupScheduler.schedule(requireActivity().application)
+                                updateDriveRow(binding)
+                            }
+                            4 -> restoreFromGoogleDrive()
                             else -> {
                                 RoseDriveState.setEnabled(requireContext(), false)
                                 BackupScheduler.disable(requireActivity().application)
@@ -229,9 +242,11 @@ class Settings : Fragment() {
                             }
                         }
                     }.show()
-            } catch (_: Exception) {
-                Toast.makeText(requireContext(), R.string.google_drive_authorization_needed,
-                    Toast.LENGTH_LONG).show()
+            } catch (error: Exception) {
+                // Distinguir red de autorización: antes todo parecía un problema de permisos.
+                val message = if (error is java.io.IOException)
+                    R.string.google_drive_network_error else R.string.google_drive_authorization_needed
+                Toast.makeText(requireContext(), message, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -245,7 +260,9 @@ class Settings : Fragment() {
                 else if (started) {
                     model.importingBackup.removeObserver(this)
                     if (model.importedBackupSuccessfully.value == true) {
-                        viewLifecycleOwner.lifecycleScope.launch {
+                        // El ViewModel sobrevive si la persona sale de Ajustes: los ajustes
+                        // se aplican y el archivo temporal se borra siempre.
+                        model.viewModelScope.launch {
                             try {
                                 withContext(Dispatchers.IO) {
                                     EncryptedBackups.restoreSettings(app, restored)
@@ -258,7 +275,7 @@ class Settings : Fragment() {
                 }
             }
         }
-        model.importingBackup.observe(viewLifecycleOwner, observer)
+        model.importingBackup.observeForever(observer)
         val safeUri = FileProvider.getUriForFile(
             app, "${app.packageName}.provider", restored)
         model.importBackup(safeUri)
@@ -622,7 +639,7 @@ class Settings : Fragment() {
                                 }
                             }
                         }
-                        model.importingBackup.observe(viewLifecycleOwner, observer)
+                        model.importingBackup.observeForever(observer)
                         val safeUri = FileProvider.getUriForFile(app,"${app.packageName}.provider",restored)
                         model.importBackup(safeUri)
                     } catch (_: Exception) {

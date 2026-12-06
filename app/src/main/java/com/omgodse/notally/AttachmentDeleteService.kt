@@ -14,7 +14,9 @@ import com.omgodse.notally.miscellaneous.IO
 import com.omgodse.notally.security.SecureMedia
 import com.omgodse.notally.room.Attachment
 import com.omgodse.notally.room.Audio
+import com.omgodse.notally.room.Converters
 import com.omgodse.notally.room.Image
+import com.omgodse.notally.room.NotallyDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
@@ -26,7 +28,8 @@ import java.io.File
 class AttachmentDeleteService : Service() {
 
     private val scope = MainScope()
-    private val channel = Channel<ArrayList<Attachment>>()
+    private val channel = Channel<ArrayList<Attachment>>(Channel.UNLIMITED)
+    @Volatile private var lastStartId = 0
 
     override fun onCreate() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -58,14 +61,23 @@ class AttachmentDeleteService : Service() {
 
         scope.launch {
             withContext(Dispatchers.IO) {
-                val imageRoot = IO.getExternalImagesDirectory(application)
-                val audioRoot = IO.getExternalAudioDirectory(application)
-                do {
+                val database = NotallyDatabase.getDatabase(application)
+                while (true) {
                     val attachments = channel.receive()
+                    val imageRoot = IO.getExternalImagesDirectory(application)
+                    val audioRoot = IO.getExternalAudioDirectory(application)
+                    // Otra nota (p. ej. un duplicado) puede seguir usando el archivo.
+                    val dao = database.getBaseNoteDao()
+                    val usedImages = dao.getAllImages().flatMap { Converters.jsonToImages(it) }
+                        .mapTo(HashSet()) { it.name }
+                    val usedAudios = dao.getAllAudios().flatMap { Converters.jsonToAudios(it) }
+                        .mapTo(HashSet()) { it.name }
                     attachments.forEachIndexed { index, attachment ->
                         val file = when (attachment) {
-                            is Audio -> if (audioRoot != null) File(audioRoot, attachment.name) else null
-                            is Image -> if (imageRoot != null) File(imageRoot, attachment.name) else null
+                            is Audio -> if (audioRoot != null && attachment.name !in usedAudios)
+                                File(audioRoot, attachment.name) else null
+                            is Image -> if (imageRoot != null && attachment.name !in usedImages)
+                                File(imageRoot, attachment.name) else null
                         }
                         if (file != null && file.exists()) {
                             file.delete()
@@ -76,20 +88,21 @@ class AttachmentDeleteService : Service() {
                         builder.setProgress(attachments.size, index + 1, false)
                         manager.notify(1, builder.build())
                     }
-                } while (!channel.isEmpty)
-                channel.close()
-                stopSelf()
+                    // Se lee el id antes de comprobar la cola: si llega otra
+                    // petición después, Android ignora este stopSelf.
+                    val startId = lastStartId
+                    if (channel.isEmpty) stopSelf(startId)
+                }
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        scope.launch {
-            val list = requireNotNull(intent).getParcelableArrayListExtra<Attachment>(EXTRA_ATTACHMENTS)
-            withContext(Dispatchers.IO) {
-                channel.send(requireNotNull(list))
-            }
-        }
+        val list = intent?.getParcelableArrayListExtra<Attachment>(EXTRA_ATTACHMENTS)
+        // Primero se encola y luego se publica el id (ver stopSelf arriba).
+        if (list != null) channel.trySend(list)
+        lastStartId = startId
+        if (list == null) stopSelf(startId)
         return START_NOT_STICKY
     }
 

@@ -30,6 +30,27 @@ data class NoteLinkIndexRow(
 )
 
 
+private val decryptExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+    Thread(task, "Notas-decrypt").apply { isDaemon = true }
+}
+
+/**
+ * Descifrar todas las notas con Transformations.map ocurre en el hilo principal.
+ * Aquí se hace en un hilo propio y solo se publica el resultado más reciente.
+ */
+private fun <T, R> LiveData<T>.mapOnIo(transform: (T) -> R): LiveData<R> {
+    val result = androidx.lifecycle.MediatorLiveData<R>()
+    val version = java.util.concurrent.atomic.AtomicInteger()
+    result.addSource(this) { value ->
+        val mine = version.incrementAndGet()
+        decryptExecutor.execute {
+            val mapped = transform(value)
+            if (mine == version.get()) result.postValue(mapped)
+        }
+    }
+    return result
+}
+
 @Dao
 abstract class BaseNoteDao {
     private fun BaseNote.sealed() = copy(
@@ -89,7 +110,7 @@ abstract class BaseNoteDao {
     abstract fun getFromNotebookStored(folder: Folder, notebookId: Long): LiveData<List<BaseNote>>
 
     fun getFromNotebook(folder: Folder, notebookId: Long): LiveData<List<BaseNote>> =
-        Transformations.map(getFromNotebookStored(folder, notebookId)) { it.opened() }
+        getFromNotebookStored(folder, notebookId).mapOnIo { it.opened() }
 
     @Query("UPDATE BaseNote SET notebookId = :notebookId WHERE id = :id")
     abstract suspend fun moveToNotebook(id: Long, notebookId: Long)
@@ -105,7 +126,7 @@ abstract class BaseNoteDao {
     abstract fun getFromStored(folder: Folder): LiveData<List<BaseNote>>
 
     fun getFrom(folder: Folder): LiveData<List<BaseNote>> =
-        Transformations.map(getFromStored(folder)) { it.opened() }
+        getFromStored(folder).mapOnIo { it.opened() }
 
     @Query("""SELECT * FROM BaseNote WHERE folder = 'NOTES'
         AND (notebookId = 0 OR notebookId NOT IN
@@ -119,7 +140,7 @@ abstract class BaseNoteDao {
     abstract fun getAllStored(): LiveData<List<BaseNote>>
 
     fun getAll(): LiveData<List<BaseNote>> =
-        Transformations.map(getAllStored()) { it.opened() }
+        getAllStored().mapOnIo { it.opened() }
 
     @Query("SELECT * FROM BaseNote")
     abstract fun getAllForSyncStored(): List<BaseNote>
@@ -232,7 +253,7 @@ abstract class BaseNoteDao {
     abstract fun getBaseNotesByLabelStored(folder: Folder): LiveData<List<BaseNote>>
 
     fun getBaseNotesByLabel(label: String, folder: Folder): LiveData<List<BaseNote>> =
-        Transformations.map(getBaseNotesByLabelStored(folder)) { it.opened() }
+        getBaseNotesByLabelStored(folder).mapOnIo { it.opened() }
 
 
     suspend fun getListOfBaseNotesByLabel(label: String): List<BaseNote> {
@@ -258,7 +279,7 @@ abstract class BaseNoteDao {
     abstract fun getBaseNotesByKeywordStored(folder: Folder): LiveData<List<BaseNote>>
 
     fun getBaseNotesByKeywordImpl(keyword: String, folder: Folder): LiveData<List<BaseNote>> =
-        Transformations.map(getBaseNotesByKeywordStored(folder)) { it.opened() }
+        getBaseNotesByKeywordStored(folder).mapOnIo { it.opened() }
 
 
     private fun matchesKeyword(baseNote: BaseNote, keyword: String): Boolean {

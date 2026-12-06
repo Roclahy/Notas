@@ -3,6 +3,7 @@ package com.omgodse.notally.backup
 import android.content.Context
 import java.io.File
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.net.HttpURLConnection
 import java.net.URL
@@ -40,7 +41,12 @@ internal object RoseDriveApi {
         val code = c.responseCode
         if (code !in 200..299) {
             // No registrar token, contraseña ni datos de usuario en los errores.
-            throw java.io.IOException("Google Drive HTTP $code")
+            // Solo se conserva el motivo técnico de Drive (p. ej. storageQuotaExceeded).
+            val reason = try {
+                c.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?.let { Regex(""""reason"\s*:\s*"(\w+)"""").find(it)?.groupValues?.get(1) }
+            } catch (_: Exception) { null }
+            throw java.io.IOException("Google Drive HTTP $code" + (reason?.let { " $it" } ?: ""))
         }
         return c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
     }
@@ -113,58 +119,140 @@ internal object RoseDriveApi {
         } finally { request.disconnect() }
     }
 
-    private fun uploadEncrypted(token: String, parent: String, file: File, name: String) {
+    private const val CHUNK = 1024 * 1024 // múltiplo de 256 KiB, como exige Drive
+
+    private fun httpCode(error: java.io.IOException): Int? =
+        Regex("""HTTP (\d{3})""").find(error.message.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
+
+    /** Sesión reanudable: cada trozo se reintenta y continúa donde Drive lo dejó. */
+    private fun uploadEncrypted(token: String, parent: String, file: File, name: String,
+                                cancelled: () -> Boolean) {
         val metadata = JSONObject()
             .put("name",name)
             .put("mimeType",MIME)
             .put("parents", JSONArray().put(parent))
+        val total = file.length()
         val start = connection("$UPLOAD?uploadType=resumable&fields=id,name", "POST", token).apply {
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-Upload-Content-Type", MIME)
-            setRequestProperty("X-Upload-Content-Length", file.length().toString())
+            setRequestProperty("X-Upload-Content-Length", total.toString())
         }
         val session = try {
             start.outputStream.use { it.write(metadata.toString().toByteArray(Charsets.UTF_8)) }
-            if (start.responseCode !in 200..299) throw java.io.IOException("Drive session HTTP ${start.responseCode}")
+            checkResponse(start)
             requireNotNull(start.getHeaderField("Location")) { "Missing Drive upload session" }
         } finally { start.disconnect() }
         require(session.startsWith("https://www.googleapis.com/")) { "Unexpected Drive upload endpoint" }
 
-        val upload = connection(session,"PUT",token).apply {
-            doOutput = true
-            setRequestProperty("Content-Type",MIME)
-            setFixedLengthStreamingMode(file.length())
-        }
-        try {
-            file.inputStream().use { input ->
-                upload.outputStream.use { output -> input.copyTo(output,64*1024) }
+        var offset = 0L
+        var failures = 0
+        java.io.RandomAccessFile(file, "r").use { raf ->
+            val buffer = ByteArray(CHUNK)
+            while (offset < total) {
+                if (cancelled()) throw java.io.IOException("Cancelled")
+                val length = minOf(CHUNK.toLong(), total - offset).toInt()
+                raf.seek(offset)
+                raf.readFully(buffer, 0, length)
+                try {
+                    offset = putChunk(session, token, buffer, length, offset, total)
+                    failures = 0
+                } catch (error: java.io.IOException) {
+                    val code = httpCode(error)
+                    // Un 4xx (sesión caducada, permisos) no mejora al repetir el trozo.
+                    if (code != null && code in 400..499 && code != 408 && code != 429) throw error
+                    if (++failures > 4 || cancelled()) throw error
+                    try { Thread.sleep(2_000L * failures) } catch (_: InterruptedException) {
+                        throw error
+                    }
+                    offset = queryOffset(session, token, total)
+                }
             }
-            checkResponse(upload)
-        } finally { upload.disconnect() }
+        }
     }
 
-    private fun keepLastSeven(token: String, folder: String) {
+    private fun parseNext(range: String?): Long =
+        range?.substringAfter('-', "")?.trim()?.toLongOrNull()?.plus(1) ?: 0L
+
+    /** Envía un trozo y devuelve el siguiente desplazamiento confirmado por Drive. */
+    private fun putChunk(session: String, token: String, buffer: ByteArray, length: Int,
+                         offset: Long, total: Long): Long {
+        val c = connection(session, "PUT", token).apply {
+            doOutput = true
+            setRequestProperty("Content-Type", MIME)
+            setRequestProperty("Content-Range", "bytes $offset-${offset + length - 1}/$total")
+            setFixedLengthStreamingMode(length)
+        }
+        return try {
+            c.outputStream.use { it.write(buffer, 0, length) }
+            when (val code = c.responseCode) {
+                308 -> parseNext(c.getHeaderField("Range"))
+                200, 201 -> total
+                else -> throw java.io.IOException("Google Drive HTTP $code")
+            }
+        } finally { c.disconnect() }
+    }
+
+    private fun queryOffset(session: String, token: String, total: Long): Long {
+        val c = connection(session, "PUT", token).apply {
+            doOutput = true
+            setRequestProperty("Content-Range", "bytes */$total")
+            setFixedLengthStreamingMode(0)
+        }
+        return try {
+            c.outputStream.close()
+            when (val code = c.responseCode) {
+                308 -> parseNext(c.getHeaderField("Range"))
+                200, 201 -> total
+                else -> throw java.io.IOException("Google Drive HTTP $code")
+            }
+        } finally { c.disconnect() }
+    }
+
+    private const val DAY_MS = 86_400_000L
+
+    private fun parseCreated(value: String): Long? = try {
+        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.parse(value.take(19))?.time
+    } catch (_: Exception) { null }
+
+    /**
+     * Historial: las 10 copias más recientes, una por día durante 14 días y una por
+     * semana durante 8 semanas. Una edición mala de hoy no borra la copia buena de ayer.
+     */
+    private fun pruneHistory(token: String, folder: String) {
         val q = "'$folder' in parents and trashed = false"
-        val url = "$API?fields=nextPageToken,files(id,name,createdTime)&pageSize=100&" +
+        val url = "$API?fields=files(id,name,createdTime)&pageSize=100&" +
             "orderBy=createdTime%20desc&q=" + URLEncoder.encode(q,"UTF-8")
         val files = getJson(url,token).optJSONArray("files") ?: return
-        var retained = 0
+        val now = System.currentTimeMillis()
+        val days = HashSet<Long>()
+        val weeks = HashSet<Long>()
+        var rank = 0
         for (i in 0 until files.length()) {
             val item = files.optJSONObject(i) ?: continue
             val name = item.optString("name")
-            if (!name.startsWith("Notas-") || !name.endsWith(".rnotas")) continue
-            retained++
-            if (retained > 7) {
-                val id = item.optString("id")
-                if (id.isBlank()) continue
-                try {
-                    val c = connection("$API/" + URLEncoder.encode(id,"UTF-8"),"DELETE",token)
-                    try { if (c.responseCode !in 200..299) throw java.io.IOException() }
-                    finally { c.disconnect() }
-                } catch (_: Exception) {
-                    // Fallo no fatal: el respaldo nuevo ya se cargó correctamente.
-                }
+            if (!name.matches(Regex("Notas-[0-9]{8}-[0-9]{6}\\.rnotas"))) continue
+            val created = parseCreated(item.optString("createdTime")) ?: continue
+            val day = created / DAY_MS
+            val week = (day + 3) / 7 // semanas que empiezan en lunes
+            val age = now - created
+            rank++
+            val firstOfDay = days.add(day)
+            val firstOfWeek = weeks.add(week)
+            val keep = rank <= 10 ||
+                (age <= 14 * DAY_MS && firstOfDay) ||
+                (age <= 56 * DAY_MS && firstOfWeek)
+            if (keep) continue
+            val id = item.optString("id")
+            if (id.isBlank()) continue
+            try {
+                val c = connection("$API/" + URLEncoder.encode(id,"UTF-8"),"DELETE",token)
+                try { if (c.responseCode !in 200..299) throw java.io.IOException() }
+                finally { c.disconnect() }
+            } catch (_: Exception) {
+                // Fallo no fatal: la copia nueva ya se subió correctamente.
             }
         }
     }
@@ -221,20 +309,26 @@ internal object RoseDriveApi {
         }
     }
 
-    fun backup(context: Context, token: String, encryptedFile: File, filename: String) {
+    fun backup(context: Context, token: String, encryptedFile: File, filename: String,
+               cancelled: () -> Boolean = { false }) {
         require(filename.matches(Regex("Notas-[0-9]{8}-[0-9]{6}\\.rnotas")))
-        val destination = folder(token)
-        if (encryptedFile.length() <= SMALL_BACKUP)
-            uploadSmallEncrypted(token, destination, encryptedFile, filename)
-        else uploadEncrypted(token, destination, encryptedFile, filename)
-
-        // La limpieza remota se ejecuta solo cada cuarta copia. No retrasa
-        // cada guardado (especialmente importante con enlaces lentos).
-        val preferences = context.getSharedPreferences("rose_drive_cleanup", Context.MODE_PRIVATE)
-        val count = preferences.getInt("uploads", 0) + 1
-        preferences.edit().putInt("uploads", count).apply()
-        if (count % 4 == 0) {
-            try { keepLastSeven(token, destination) } catch (_: Exception) { /* no fatal */ }
+        var destination = folder(token)
+        try {
+            send(token, destination, encryptedFile, filename, cancelled)
+        } catch (error: java.io.IOException) {
+            // La carpeta pudo borrarse o moverse a la papelera desde Drive:
+            // olvidar la caché, buscarla o crearla de nuevo y reintentar una vez.
+            if (httpCode(error) != 404) throw error
+            cachedFolder = null
+            destination = folder(token)
+            send(token, destination, encryptedFile, filename, cancelled)
         }
+        try { pruneHistory(token, destination) } catch (_: Exception) { /* no fatal */ }
+    }
+
+    private fun send(token: String, destination: String, file: File, name: String,
+                     cancelled: () -> Boolean) {
+        if (file.length() <= SMALL_BACKUP) uploadSmallEncrypted(token, destination, file, name)
+        else uploadEncrypted(token, destination, file, name, cancelled)
     }
 }

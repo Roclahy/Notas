@@ -17,6 +17,7 @@ import javax.crypto.spec.PBEKeySpec
 object PinSecurity {
     private const val PREFS = "notas_access_control"
     private const val APP_KEY = "pin:app"
+    private const val LOCKOUT_MS = 60_000L
     @Volatile var appUnlocked = false
     // Monotonic time, never system wall-clock time (resistant to date changes).
     @Volatile private var backgroundAtMs = -1L
@@ -143,7 +144,11 @@ object PinSecurity {
 
     fun remainingLockout(c: Context, key: String): Long {
         val until = prefs(c).getLong("$key:until", 0L)
-        return ((until - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0L)
+        val remainingMs = until - SystemClock.elapsedRealtime()
+        // elapsedRealtime() vuelve a cero al reiniciar: un valor guardado más
+        // lejano que el bloqueo máximo solo puede venir de antes del reinicio.
+        // Se limita para no dejar a la persona sin acceso durante días.
+        return (remainingMs.coerceAtMost(LOCKOUT_MS) / 1000).coerceAtLeast(0L)
     }
 
     fun verify(c: Context, key: String, pin: String): Boolean {
@@ -166,7 +171,7 @@ object PinSecurity {
             val count = prefs(c).getInt("$key:attempts", 0) + 1
             if (count >= 5) {
                 prefs(c).edit().putInt("$key:attempts", 0)
-                    .putLong("$key:until", SystemClock.elapsedRealtime() + 60_000L).apply()
+                    .putLong("$key:until", SystemClock.elapsedRealtime() + LOCKOUT_MS).apply()
             } else prefs(c).edit().putInt("$key:attempts", count).apply()
         }
         return matched

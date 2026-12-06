@@ -980,16 +980,26 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         }
     }
 
+    private var noteSyncJob: kotlinx.coroutines.Job? = null
+
     private fun updateNoteSyncIndicator() {
         val button = syncActionButton ?: return
-        val note = if (model.id > 0L && !editorDirty) {
-            NotallyDatabase.getDatabase(application).getBaseNoteDao().get(model.id)
-        } else null
-        val synced = note != null && !editorDirty && RoseDriveState.noteSynced(this, note)
-        button.setImageResource(if (synced) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
-        button.imageTintList = ColorStateList.valueOf(
-            if (synced) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
-        button.contentDescription = getString(if (synced) R.string.sync_note_uploaded else R.string.sync_note_pending)
+        val id = model.id
+        val dirty = editorDirty
+        noteSyncJob?.cancel()
+        noteSyncJob = lifecycleScope.launch {
+            // Leer y descifrar la nota no debe ocurrir en el hilo principal.
+            val synced = !dirty && id > 0L && kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.IO) {
+                NotallyDatabase.getDatabase(application).getBaseNoteDao().get(id)
+                    ?.let { RoseDriveState.noteSynced(this@NotallyActivity, it) } == true
+            }
+            button.setImageResource(if (synced) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
+            button.imageTintList = ColorStateList.valueOf(
+                if (synced) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
+            button.contentDescription = getString(
+                if (synced) R.string.sync_note_uploaded else R.string.sync_note_pending)
+        }
     }
 
     private fun forceCurrentNoteSync() {
