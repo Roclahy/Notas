@@ -51,6 +51,8 @@ private fun <T, R> LiveData<T>.mapOnIo(transform: (T) -> R): LiveData<R> {
     return result
 }
 
+fun newUuid(): String = java.util.UUID.randomUUID().toString().replace("-", "")
+
 @Dao
 abstract class BaseNoteDao {
     private fun BaseNote.sealed() = copy(
@@ -74,17 +76,27 @@ abstract class BaseNoteDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertStored(baseNote: BaseNote): Long
-    suspend fun insert(baseNote: BaseNote): Long = insertStored(baseNote.sealed())
+    suspend fun insert(baseNote: BaseNote): Long = insertStored(withUuid(baseNote).sealed())
+
+    @Query("SELECT uuid FROM BaseNote WHERE id = :id")
+    abstract fun getUuid(id: Long): String?
+
+    /** Una edición conserva el uuid guardado; una nota nueva recibe uno nuevo. */
+    private fun withUuid(note: BaseNote): BaseNote {
+        if (note.uuid.isNotBlank()) return note
+        val stored = if (note.id > 0L) getUuid(note.id) else null
+        return note.copy(uuid = stored?.takeIf { it.isNotBlank() } ?: newUuid())
+    }
 
     @Insert
     abstract suspend fun insertStored(baseNotes: List<BaseNote>): List<Long>
     suspend fun insert(baseNotes: List<BaseNote>): List<Long> =
-        insertStored(baseNotes.map { it.sealed() })
+        insertStored(baseNotes.map { withUuid(it).sealed() })
 
 
     @Query(
-        "INSERT INTO BaseNote (type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName)\n" +
-                "SELECT type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName\n" +
+        "INSERT INTO BaseNote (type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName, uuid)\n" +
+                "SELECT type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName, lower(hex(randomblob(16)))\n" +
                 "FROM BaseNote WHERE id IN (:ids)"
     )
     abstract suspend fun copy(ids: LongArray)
