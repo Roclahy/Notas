@@ -14,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.StaggeredGridLayoutManager
 import com.omgodse.notally.activities.MakeList
 import com.omgodse.notally.activities.TakeNote
+import com.omgodse.notally.recyclerview.DateSections
 import com.omgodse.notally.databinding.FragmentNotesBinding
 import com.omgodse.notally.miscellaneous.Constants
 import com.omgodse.notally.security.PinSecurity
@@ -137,7 +138,10 @@ abstract class NotallyFragment : Fragment(), ItemListener {
             }
         }
         getObservable().observe(viewLifecycleOwner) { list ->
-            adapter?.submitList(list) {
+            // En la vista Lista las notas se agrupan por fecha, como en Apple Notes.
+            val shown = if (model.preferences.view.value == ViewPref.list)
+                DateSections.group(requireContext(), list) else list
+            adapter?.submitList(shown) {
                 if (resetPosition) {
                     resetPosition = false
                     val recycler = binding?.RecyclerView
