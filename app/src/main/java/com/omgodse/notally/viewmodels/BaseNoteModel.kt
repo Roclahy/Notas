@@ -329,17 +329,38 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 fun contentKey(n: com.omgodse.notally.room.BaseNote) =
                     listOf(n.type, n.folder, n.title, n.body, n.timestamp, n.labels,
                         n.items.map { it.body to it.checked }).toString()
-                val existingByKey = baseNoteDao.getAllForSync().associate { contentKey(it) to it.id }
+                val existingNotes = baseNoteDao.getAllForSync()
+                val existingByKey = existingNotes.associate { contentKey(it) to it.id }
+                val existingByUuid = existingNotes.filter { it.uuid.isNotBlank() }
+                    .associateBy { it.uuid }
                 val skippedIds = HashMap<Long, Long>()
+                // Nuevas: se insertan. Actualizadas: misma nota (uuid) y la copia es más reciente.
                 val previousIds = ArrayList<Long>()
                 val baseNotes = ArrayList<com.omgodse.notally.room.BaseNote>()
+                val updateIdsBackup = ArrayList<Long>()
+                val updateNotes = ArrayList<com.omgodse.notally.room.BaseNote>()
+                val updateTargets = ArrayList<Long>()
                 backupNotes.forEachIndexed { index, note ->
-                    val existingId = existingByKey[contentKey(note)]
-                    if (existingId == null) {
-                        previousIds.add(backupIds[index])
-                        baseNotes.add(note)
-                    } else skippedIds[backupIds[index]] = existingId
+                    val sameNote = note.uuid.takeIf { it.isNotBlank() }?.let { existingByUuid[it] }
+                    val duplicateId = existingByKey[contentKey(note)]
+                    when {
+                        sameNote != null && note.timestamp > sameNote.timestamp -> {
+                            updateIdsBackup.add(backupIds[index])
+                            updateNotes.add(note)
+                            updateTargets.add(sameNote.id)
+                        }
+                        sameNote != null -> skippedIds[backupIds[index]] = sameNote.id
+                        duplicateId != null -> skippedIds[backupIds[index]] = duplicateId
+                        else -> {
+                            previousIds.add(backupIds[index])
+                            baseNotes.add(note)
+                        }
+                    }
                 }
+                val insertCount = baseNotes.size
+                // Las actualizaciones viajan al final: comparten el mismo flujo de adjuntos y enlaces.
+                previousIds.addAll(updateIdsBackup)
+                baseNotes.addAll(updateNotes)
                 val pinHashes = EncryptedBackups.readNotePins(zipFile)
 
                 // Preservar relaciones de las carpetas aunque haya IDs ocupados
@@ -446,9 +467,17 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                     }
                 }
 
-                val importedIds = commonDao.importBackup(resolvedNotes.map { note ->
+                val insertedIds = commonDao.importBackup(resolvedNotes.take(insertCount).map { note ->
                     note.copy(wallpaperName = wallpaperRemap[note.wallpaperName] ?: "")
                 }, labels)
+                val updatedIds = ArrayList<Long>()
+                resolvedNotes.drop(insertCount).forEachIndexed { j, note ->
+                    val target = updateTargets[j]
+                    baseNoteDao.insert(note.copy(id = target,
+                        wallpaperName = wallpaperRemap[note.wallpaperName] ?: ""))
+                    updatedIds.add(target)
+                }
+                val importedIds = insertedIds + updatedIds
                 val noteIdMap = previousIds.zip(importedIds).toMap()
                 PinSecurity.restoreHashes(app, noteIdMap, pinHashes)
                 // El destino de cada vínculo es un ID, no un título. Al
@@ -534,7 +563,8 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
 
         return BaseNote(0, type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, reminder,
             cursor.getColumnIndex("notebookId").takeIf { it >= 0 }?.let(cursor::getLong) ?: 0L,
-            cursor.getColumnIndex("wallpaperName").takeIf { it >= 0 }?.let(cursor::getString) ?: "")
+            cursor.getColumnIndex("wallpaperName").takeIf { it >= 0 }?.let(cursor::getString) ?: "",
+            cursor.getColumnIndex("uuid").takeIf { it >= 0 }?.let(cursor::getString) ?: "")
     }
 
     private fun <T> convertCursorToList(cursor: Cursor, convert: (cursor: Cursor) -> T): ArrayList<T> {

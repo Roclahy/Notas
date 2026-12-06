@@ -22,5 +22,7 @@ data class BaseNote(
     val audios: List<Audio>,
     val reminder: Reminder?,
     @ColumnInfo(defaultValue = "0") val notebookId: Long = 0L,
-    @ColumnInfo(defaultValue = "''") val wallpaperName: String = ""
+    @ColumnInfo(defaultValue = "''") val wallpaperName: String = "",
+    /** Identidad estable entre dispositivos y copias; el id local puede cambiar al restaurar. */
+    @ColumnInfo(defaultValue = "''") val uuid: String = ""
 ) : Item

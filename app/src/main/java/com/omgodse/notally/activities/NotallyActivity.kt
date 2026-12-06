@@ -996,7 +996,8 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
             }
             button.setImageResource(if (synced) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
             button.imageTintList = ColorStateList.valueOf(
-                if (synced) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
+                androidx.core.content.ContextCompat.getColor(this@NotallyActivity,
+                    if (synced) R.color.NotasGold else R.color.NotasMuted))
             button.contentDescription = getString(
                 if (synced) R.string.sync_note_uploaded else R.string.sync_note_pending)
         }

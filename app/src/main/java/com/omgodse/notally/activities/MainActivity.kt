@@ -172,9 +172,9 @@ class MainActivity : NotasBaseActivity() {
                 if (complete) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
             binding.SyncStatus.imageTintList = ColorStateList.valueOf(
                 when {
-                    !complete -> 0xFF98989D.toInt()
+                    !complete -> androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.NotasMuted)
                     photosPending -> 0xB3F1C45B.toInt() // texto al día, fotos pendientes
-                    else -> 0xFFF1C45B.toInt()
+                    else -> androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.NotasGold)
                 })
             binding.SyncStatus.contentDescription = getString(when {
                 !complete -> R.string.sync_pending
