@@ -209,6 +209,21 @@ class MainActivity : NotasBaseActivity() {
     }
 
 
+    /**
+     * Título grande al estilo iOS: al desplazar la lista se encoge hacia la izquierda
+     * hasta el 66 % de su tamaño. Solo escala la vista; no vuelve a medir el diseño.
+     */
+    fun onListScrolled(offsetPx: Int) {
+        val range = 56f * resources.displayMetrics.density
+        val progress = (offsetPx / range).coerceIn(0f, 1f)
+        val title = binding.SectionTitle
+        title.pivotX = 0f
+        title.pivotY = title.height / 2f
+        val scale = 1f - 0.34f * progress
+        title.scaleX = scale
+        title.scaleY = scale
+    }
+
     private fun setupBottomPill() {
         binding.TakeNote.setOnClickListener {
             startActivity(Intent(this, TakeNote::class.java).apply {
@@ -239,8 +254,10 @@ class MainActivity : NotasBaseActivity() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     target.animate().cancel()
+                    // El campo de búsqueda es ancho: escala menos para no salirse de los márgenes.
+                    val grow = if (target.width > 160 * resources.displayMetrics.density) 1.03f else 1.12f
                     target.animate()
-                        .translationZ(front).scaleX(1.12f).scaleY(1.12f)
+                        .translationZ(front).scaleX(grow).scaleY(grow)
                         .setDuration(110L)
                         .setInterpolator(android.view.animation.DecelerateInterpolator())
                         .start()
@@ -299,7 +316,34 @@ class MainActivity : NotasBaseActivity() {
                 setPadding(px(10), 0, 0, px(18))
             }
             container.addView(heading)
-            fun row(name: String, detail: String, folder: NotebookFolder?, action: () -> Unit) {
+            // Lista agrupada al estilo iOS: filas dentro de un bloque redondeado, con
+            // contador a la derecha y separadores que empiezan tras el icono.
+            val surfaceColor = com.google.android.material.color.MaterialColors.getColor(
+                this@MainActivity, com.google.android.material.R.attr.colorSurface, 0xFF242429.toInt())
+            val darkSurface = androidx.core.graphics.ColorUtils.calculateLuminance(surfaceColor) < 0.5
+            val group = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(if (darkSurface) 0x14FFFFFF else 0x0F000000)
+                    cornerRadius = px(16).toFloat()
+                }
+                clipToOutline = true
+            }
+            container.addView(group)
+            val allNotes = model.allNotes.value.orEmpty().filter { it.folder == Folder.NOTES }
+            val protectedIds = folders.filter { it.passwordHash.isNotEmpty() }.map { it.id }.toSet()
+            fun countFor(folder: NotebookFolder?, kind: Int): Int = when {
+                folder != null -> allNotes.count { it.notebookId == folder.id }
+                kind == 0 -> allNotes.count { it.notebookId !in protectedIds }
+                else -> allNotes.count { it.notebookId == 0L }
+            }
+            var rowIndex = 0
+            fun row(name: String, detail: String, folder: NotebookFolder?, kind: Int = 0, action: () -> Unit) {
+                if (rowIndex++ > 0) {
+                    group.addView(View(this@MainActivity).apply {
+                        setBackgroundColor(if (darkSurface) 0x1FFFFFFF else 0x1F000000)
+                    }, LinearLayout.LayoutParams(-1, 1).apply { marginStart = px(58) })
+                }
                 val item = LinearLayout(this@MainActivity).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     orientation = LinearLayout.HORIZONTAL
@@ -316,13 +360,19 @@ class MainActivity : NotasBaseActivity() {
                     marginEnd = px(16)
                 })
                 val text = TextView(this@MainActivity).apply {
-                    text = name + if (detail.isNotBlank()) "  ·  $detail" else ""
+                    text = name
                     textSize = 16f
                     setTextColor(com.google.android.material.color.MaterialColors.getColor(
                         this@MainActivity, com.google.android.material.R.attr.colorOnSurface,
                         0xFFFFFFFF.toInt()))
                 }
                 item.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                item.addView(TextView(this@MainActivity).apply {
+                    this.text = countFor(folder, kind).toString()
+                    textSize = 15f
+                    setTextColor(androidx.core.content.ContextCompat.getColor(
+                        this@MainActivity, R.color.NotasMuted))
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(10) })
                 if (folder?.passwordHash?.isNotEmpty() == true) {
                     item.addView(ImageView(this@MainActivity).apply {
                         setImageResource(R.drawable.notas_lock)
@@ -347,12 +397,12 @@ class MainActivity : NotasBaseActivity() {
                     item.addView(options, LinearLayout.LayoutParams(px(45), px(45)))
                 }
                 item.setOnClickListener { dialog.dismiss(); action() }
-                container.addView(item)
+                group.addView(item)
             }
             row(getString(R.string.notebook_all), "", null) {
                 selectNotebook(-1L, getString(R.string.notebook_all), false)
             }
-            row(getString(R.string.notebook_unfiled), "", null) {
+            row(getString(R.string.notebook_unfiled), "", null, kind = 1) {
                 selectNotebook(0L, getString(R.string.notebook_unfiled), false)
             }
             folders.forEach { folder ->
@@ -1039,6 +1089,7 @@ class MainActivity : NotasBaseActivity() {
         val top = destination.id in setOf(R.id.Notes, R.id.Labels, R.id.Deleted, R.id.Archived, R.id.Settings)
         binding.Toolbar.navigationIcon = if (top) null else androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.previous)
         binding.Toolbar.title = ""
+        onListScrolled(0)
         binding.SectionTitle.text = if (destination.id == R.id.Notes) getString(R.string.internal_app_name) else (destination.label ?: getString(R.string.notes))
         binding.SectionTitle.visibility = if (destination.id == R.id.Search) View.GONE else View.VISIBLE
         binding.OpenSections.visibility = if (destination.id == R.id.Search) View.GONE else View.VISIBLE

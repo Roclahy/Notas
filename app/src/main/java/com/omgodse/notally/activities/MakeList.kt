@@ -39,8 +39,9 @@ class MakeList : NotallyActivity(Type.LIST) {
         adapter = MakeListAdapter(model.textSize, elevation, model.items, object : ListItemListener {
 
             override fun delete(position: Int) {
+                // `position` es el índice real de la tarea en la lista guardada.
                 model.items.removeAt(position)
-                adapter.notifyItemRemoved(position)
+                adapter.regroup()
                 markNoteEdited()
             }
 
@@ -64,11 +65,12 @@ class MakeList : NotallyActivity(Type.LIST) {
 
 
     private fun addListItem() {
-        val position = model.items.size
+        val index = model.items.size
         val listItem = ListItem(String(), false)
         model.items.add(listItem)
         markNoteEdited()
-        adapter.notifyItemInserted(position)
+        adapter.regroup()
+        val position = adapter.positionOf(index)
         val inputManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         binding.RecyclerView.post {
             val viewHolder = binding.RecyclerView.findViewHolderForAdapterPosition(position) as MakeListVH?
@@ -79,12 +81,13 @@ class MakeList : NotallyActivity(Type.LIST) {
         }
     }
 
-    private fun moveToNext(currentPosition: Int) {
-        val viewHolder = binding.RecyclerView.findViewHolderForAdapterPosition(currentPosition + 1) as MakeListVH?
-        if (viewHolder != null) {
-            if (viewHolder.binding.CheckBox.isChecked) {
-                moveToNext(currentPosition + 1)
-            } else viewHolder.binding.EditText.requestFocus()
-        } else addListItem()
+    /** [currentIndex] es el índice real de la tarea; -1 es el título. */
+    private fun moveToNext(currentIndex: Int) {
+        val current = if (currentIndex < 0) -1 else adapter.positionOf(currentIndex)
+        val nextIndex = adapter.modelIndex(current + 1)
+        // Tras las pendientes viene el encabezado «Completadas»: ahí se crea una tarea nueva.
+        val viewHolder = if (nextIndex >= 0 && !model.items[nextIndex].checked)
+            binding.RecyclerView.findViewHolderForAdapterPosition(current + 1) as? MakeListVH else null
+        if (viewHolder != null) viewHolder.binding.EditText.requestFocus() else addListItem()
     }
 }

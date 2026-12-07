@@ -375,4 +375,5 @@
     <string name="section_yesterday">Ayer</string>
     <string name="section_previous_7">Últimos 7 días</string>
     <string name="section_previous_30">Últimos 30 días</string>
+    <string name="checklist_completed">Completadas · %1$d</string>
 </resources>

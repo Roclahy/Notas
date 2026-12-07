@@ -33,7 +33,7 @@
                 android:paddingEnd="20dp"
                 android:text="@string/notes"
                 android:fontFamily="@font/notas_sans"
-                android:textSize="30sp"
+                android:textSize="34sp"
                 android:textStyle="bold"
                 android:textColor="?attr/colorOnSurface" />
 
@@ -166,54 +166,77 @@
             app:defaultNavHost="true"
             app:navGraph="@navigation/navigation" />
 
-        <!-- Barra flotante contextual: búsqueda, nota y lista. -->
+        <!-- Barra flotante contextual: campo de búsqueda a lo ancho, lista y nota a la derecha. -->
         <LinearLayout
             android:id="@+id/BottomPill"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_alignParentBottom="true"
-            android:layout_centerHorizontal="true"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="16dp"
             android:layout_marginBottom="16dp"
-            android:background="@drawable/notas_bottom_pill"
-            android:elevation="10dp"
             android:clipChildren="false"
             android:clipToPadding="false"
             android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="6dp">
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:id="@+id/BottomSearch"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="@drawable/notas_bottom_pill"
+                android:clickable="true"
+                android:contentDescription="@string/search"
+                android:elevation="8dp"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="16dp">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    app:srcCompat="@drawable/search"
+                    app:tint="@color/NotasMuted" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:fontFamily="@font/notas_sans"
+                    android:text="@string/search"
+                    android:textColor="@color/NotasMuted"
+                    android:textSize="15sp" />
+            </LinearLayout>
 
             <ImageButton
-                android:id="@+id/BottomSearch"
+                android:id="@+id/MakeList"
                 android:layout_width="52dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/search"
-                android:padding="13dp"
+                android:layout_height="52dp"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/notas_bottom_pill"
+                android:contentDescription="@string/make_list"
+                android:elevation="8dp"
+                android:padding="14dp"
                 android:scaleType="centerInside"
-                app:srcCompat="@drawable/search"
+                app:srcCompat="@drawable/notas_huge_checkmark_circle02"
                 app:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/TakeNote"
                 android:layout_width="52dp"
-                android:layout_height="48dp"
+                android:layout_height="52dp"
+                android:layout_marginStart="10dp"
                 android:background="@drawable/notas_pill_primary"
                 android:contentDescription="@string/take_note"
-                android:padding="13dp"
+                android:elevation="8dp"
+                android:padding="14dp"
                 android:scaleType="centerInside"
                 app:srcCompat="@drawable/notas_huge_edit03"
                 app:tint="@color/Black" />
-
-            <ImageButton
-                android:id="@+id/MakeList"
-                android:layout_width="52dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/make_list"
-                android:padding="13dp"
-                android:scaleType="centerInside"
-                app:srcCompat="@drawable/notas_huge_checkmark_circle02"
-                app:tint="?attr/colorOnSurface" />
 
         </LinearLayout>
 

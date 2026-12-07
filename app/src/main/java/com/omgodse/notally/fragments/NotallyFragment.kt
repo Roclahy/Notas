@@ -127,6 +127,12 @@ abstract class NotallyFragment : Fragment(), ItemListener {
 
         adapter = BaseNoteAdapter(model.actionMode.selectedIds, dateFormat, textSize, maxItems, maxLines, maxTitle, fullFormat, shortFormat, model.mediaRoot, this, model.preferences.view.value)
         binding?.RecyclerView?.adapter = adapter
+        binding?.RecyclerView?.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                (activity as? com.omgodse.notally.activities.MainActivity)
+                    ?.onListScrolled(recyclerView.computeVerticalScrollOffset())
+            }
+        })
         binding?.RecyclerView?.setHasFixedSize(true)
         // Sin animaciones predictivas de reordenamiento: evita que la primera
         // tarjeta salte desde la columna derecha a la izquierda.
