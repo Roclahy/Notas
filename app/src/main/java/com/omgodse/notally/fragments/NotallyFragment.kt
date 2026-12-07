@@ -17,6 +17,7 @@ import com.omgodse.notally.activities.TakeNote
 import com.omgodse.notally.recyclerview.DateSections
 import com.omgodse.notally.databinding.FragmentNotesBinding
 import com.omgodse.notally.miscellaneous.Constants
+import com.omgodse.notally.R
 import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.recyclerview.ItemListener
 import com.omgodse.notally.recyclerview.adapter.BaseNoteAdapter
@@ -34,6 +35,9 @@ abstract class NotallyFragment : Fragment(), ItemListener {
     internal var binding: FragmentNotesBinding? = null
 
     internal val model: BaseNoteModel by activityViewModels()
+
+    /** Gestos de deslizar (fijar / eliminar). Solo la pantalla principal de Notas los activa. */
+    protected open val swipeActions = false
 
     override fun onDestroyView() {
         super.onDestroyView()
@@ -133,10 +137,36 @@ abstract class NotallyFragment : Fragment(), ItemListener {
                     ?.onListScrolled(recyclerView.computeVerticalScrollOffset())
             }
         })
+        if (swipeActions) attachSwipeActions()
         binding?.RecyclerView?.setHasFixedSize(true)
         // Sin animaciones predictivas de reordenamiento: evita que la primera
         // tarjeta salte desde la columna derecha a la izquierda.
         binding?.RecyclerView?.itemAnimator = null
+    }
+
+    private fun attachSwipeActions() {
+        val recycler = binding?.RecyclerView ?: return
+        val callback = com.omgodse.notally.recyclerview.NoteSwipeCallback(
+            noteAt = { adapter?.currentList?.getOrNull(it) as? BaseNote },
+            isLocked = { PinSecurity.noteLocked(requireContext(), it.id) },
+            // Solo en la vista Lista y fuera del modo selección.
+            enabled = { model.preferences.view.value == ViewPref.list && model.actionMode.selectedIds.isEmpty() },
+            onPin = { note ->
+                model.pinNote(note.id, !note.pinned)
+                // El gesto deja la fila desplazada: se restablece al llegar la lista nueva.
+                adapter?.notifyDataSetChanged()
+            },
+            onDelete = { note ->
+                model.moveNote(note.id, com.omgodse.notally.room.Folder.DELETED)
+                recycler.let {
+                    com.google.android.material.snackbar.Snackbar
+                        .make(it, R.string.moved_to_deleted, com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+                        .setAction(R.string.undo) { model.moveNote(note.id, com.omgodse.notally.room.Folder.NOTES) }
+                        .show()
+                }
+            }
+        )
+        androidx.recyclerview.widget.ItemTouchHelper(callback).attachToRecyclerView(recycler)
     }
 
     private fun setupObserver() {

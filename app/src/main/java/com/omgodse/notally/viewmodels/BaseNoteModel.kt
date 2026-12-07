@@ -665,6 +665,16 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
         executeAsync { baseNoteDao.updatePinned(id, pinned) }
     }
 
+    /** Fijar o desfijar una sola nota (gesto de deslizar), sin tocar la selección. */
+    fun pinNote(id: Long, pinned: Boolean) {
+        executeAsync { baseNoteDao.updatePinned(longArrayOf(id), pinned) }
+    }
+
+    /** Mover una sola nota a otra carpeta del sistema (gesto de deslizar / deshacer). */
+    fun moveNote(id: Long, folder: Folder) {
+        executeAsync { baseNoteDao.move(longArrayOf(id), folder) }
+    }
+
     fun colorBaseNote(color: Color) {
         val ids = actionMode.selectedIds.toLongArray()
         actionMode.close(true)
