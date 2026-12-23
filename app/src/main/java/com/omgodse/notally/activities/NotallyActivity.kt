@@ -1,5 +1,28 @@
 package com.omgodse.notally.activities
 
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedCallback
+import com.omgodse.notally.miscellaneous.IO
+import com.omgodse.notally.miscellaneous.themeColor
+import com.omgodse.notally.miscellaneous.surface
+import com.omgodse.notally.miscellaneous.pressable
+import com.omgodse.notally.miscellaneous.rounded
+import com.omgodse.notally.miscellaneous.goldFill
+import com.omgodse.notally.miscellaneous.ink
+import com.omgodse.notally.miscellaneous.dp
+import androidx.core.view.doOnPreDraw
+import android.view.ViewGroup
+import com.omgodse.notally.miscellaneous.regularFont
+import com.omgodse.notally.view.RowGroup.Companion.section
+import com.omgodse.notally.view.KeyboardFollower
+import com.omgodse.notally.view.NoteTransition
+import com.omgodse.notally.view.Sheet
+import com.omgodse.notally.view.Springs
+import com.omgodse.notally.view.RevealLayout
+import com.omgodse.notally.security.FolderAccess
+import com.omgodse.notally.miscellaneous.dangerInk
+import com.omgodse.notally.miscellaneous.goldInk
+import com.omgodse.notally.miscellaneous.AppScope
 import android.Manifest
 import android.app.Activity
 import android.app.AlarmManager
@@ -8,6 +31,7 @@ import android.app.TimePickerDialog
 import android.content.Context
 import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.security.PinDialogs
+import com.omgodse.notally.security.BiometricSecurity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -99,39 +123,234 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
     private var pendingState: Bundle? = null
     private var syncActionButton: ImageButton? = null
     private var editorDirty = false
+    private var metadataExpanded = false
+    private var smartColorJob: kotlinx.coroutines.Job? = null
+    private var wallpaperJob: kotlinx.coroutines.Job? = null
+    private var wallpaper: Pair<String, android.graphics.Bitmap>? = null
+
+    /** Lo que se desplaza: el texto en las notas, la propia lista en las listas de tareas. */
+    protected val content: View get() = if (type == Type.LIST) binding.RecyclerView else binding.ScrollView
 
     protected fun markNoteEdited() {
+        if (model.type == Type.LIST) updateCharacterCount()
         editorDirty = true
         updateNoteSyncIndicator()
     }
 
-    override fun onBackPressed() {
-        if (model.searchEnabled.value) {
-            model.closeSearch()
-        } else super.onBackPressed()
+    private fun setupCollapsibleMetadata() {
+        // Siempre cerrado al entrar. No cambia la fecha ni el contenido.
+        metadataExpanded = false
+        binding.StatsRow.visibility = View.GONE
+        binding.StatsChevron.rotation = 0f
+        updateMetadataAccessibility()
+        binding.MetadataToggle.setOnClickListener {
+            metadataExpanded = !metadataExpanded
+            android.transition.TransitionManager.beginDelayedTransition(
+                binding.InfoPills,
+                android.transition.AutoTransition().apply { duration = 180L }
+            )
+            binding.StatsRow.visibility = if (metadataExpanded) View.VISIBLE else View.GONE
+            binding.StatsChevron.animate()
+                .rotation(if (metadataExpanded) 180f else 0f)
+                .setDuration(180L)
+                .start()
+            updateMetadataAccessibility()
+        }
     }
 
+    private fun updateMetadataAccessibility() {
+        val action = if (metadataExpanded) R.string.notas_hide_statistics
+            else R.string.notas_show_statistics
+        binding.MetadataToggle.contentDescription =
+            "${binding.DateCreated.text}. ${getString(action)}"
+    }
 
-    override fun finish() {
-        if (!permittedToSave) {
-            super.finish()
+    // --- Apertura y cierre
+
+    override val amoledTheme = R.style.EditorAmoled
+    private lateinit var reveal: RevealLayout
+    private lateinit var opening: Springs.Value
+    private var fromHome = false
+    private var closing = false
+    private var closed = false
+    private var stored = false
+
+    private fun setupReveal(restored: Boolean) {
+        fromHome = intent.getBooleanExtra(NoteTransition.EXTRA, false)
+        reveal = RevealLayout(this)
+        reveal.contentColor = themeColor(android.R.attr.colorBackground)
+        binding.root.setBackgroundColor(reveal.contentColor)
+        reveal.addView(binding.root)
+        opening = Springs.Value(this, Springs.open, 1f, 1f / 600f) { value ->
+            reveal.progress = value
+            if (fromHome) NoteTransition.progress(value)
+        }
+        // Desde el widget, un aviso o «Compartir» no hay fila de la que nacer.
+        if (restored || isTaskRoot || !Springs.enabled(this)) return
+        reveal.progress = 0f
+        reveal.doOnPreDraw {
+            if (closing) return@doOnPreDraw
+            anchor(intent.getLongExtra(Constants.SelectedBaseNote, 0L))
+            opening.snapTo(0f)
+            opening.to(1f) { NoteTransition.showSource() }
+        }
+    }
+
+    /** Busca la fila de la nota y la mide con Inicio en su tamaño real. */
+    private fun anchor(id: Long) {
+        reveal.origin = null
+        reveal.picture = null
+        if (!fromHome) return
+        val view = NoteTransition.viewFor(id, type == Type.LIST) ?: return
+        val shown = opening.value
+        NoteTransition.progress(0f)
+        reveal.origin = NoteTransition.bounds(view, reveal)
+        NoteTransition.progress(shown)
+        if (id > 0L) {
+            reveal.originRadius = dp(18f)
+            reveal.originColor = surface
+            reveal.picture = NoteTransition.picture(view)
+        } else {
+            reveal.originRadius = view.height / 2f
+            reveal.originColor = if (type == Type.LIST) surface else goldFill
+        }
+        NoteTransition.hide(view)
+    }
+
+    /** Empieza a cerrarse al instante; el guardado termina en paralelo. */
+    private fun startClosing() {
+        closing = true
+        closed = false
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+            .hideSoftInputFromWindow(binding.root.windowToken, 0)
+        if (isTaskRoot || !Springs.enabled(this)) {
+            closed = true
             return
         }
-        lifecycleScope.launch {
-            model.saveNote()
-            WidgetProvider.sendBroadcast(application, model.id)
-            super.finish()
+        // Una nota que cambia de sitio (eliminada, archivada, movida) no vuelve a su fila.
+        if (!opening.isRunning && opening.value >= 1f) {
+            if (leavesHome) reveal.origin = null else anchor(model.id)
         }
+        opening.to(0f) {
+            closed = true
+            leaveIfDone()
+        }
+    }
+
+    private var leavesHome = false
+    private var previousFolder: Folder? = null
+
+    private fun leaveIfDone() {
+        if (!closed || !stored) return
+        NoteTransition.progress(0f)
+        NoteTransition.showSource()
+        super.finish()
+        if (!isTaskRoot) overridePendingTransition(0, 0)
+    }
+
+    /**
+     * «Atrás» cierra la búsqueda o la nota. Desde Android 14 el gesto arrastra la nota hacia su
+     * fila y, al soltar, el cierre sigue desde ahí.
+     */
+    private val back = object : OnBackPressedCallback(true) {
+        private var dragging = false
+
+        override fun handleOnBackStarted(backEvent: BackEventCompat) {
+            dragging = !closing && !model.searchEnabled.value && !isTaskRoot &&
+                Springs.enabled(this@NotallyActivity)
+            if (dragging && !opening.isRunning) anchor(model.id)
+        }
+
+        override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+            if (dragging) opening.snapTo(1f - 0.35f * backEvent.progress)
+        }
+
+        override fun handleOnBackCancelled() {
+            if (dragging) opening.to(1f) { NoteTransition.showSource() }
+            dragging = false
+        }
+
+        override fun handleOnBackPressed() {
+            dragging = false
+            if (model.searchEnabled.value) model.closeSearch() else finish()
+        }
+    }
+
+    override fun onDestroy() {
+        // Si el sistema cierra el editor a media animación, Inicio recupera su aspecto.
+        if (isFinishing && fromHome) {
+            NoteTransition.progress(0f)
+            NoteTransition.showSource()
+        }
+        super.onDestroy()
+    }
+
+    override fun finish() {
+        if (closing) return
+        stored = !permittedToSave
+        startClosing()
+        if (stored) {
+            leaveIfDone()
+            return
+        }
+        // En el ámbito de la app: el guardado termina aunque Android destruya la pantalla.
+        AppScope.launch {
+            try {
+                val savedId = model.saveNote()
+                if (savedId > 0L) WidgetProvider.sendBroadcast(application, savedId)
+                stored = true
+                leaveIfDone()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                android.util.Log.e("NotasLinkRecovery", "Failed to save note while exiting: ${error.javaClass.simpleName}")
+                Toast.makeText(this@NotallyActivity, R.string.something_went_wrong,
+                    Toast.LENGTH_LONG).show()
+                // No cerrar sin un guardado correcto, ni eliminar el borrador.
+                closing = false
+                closed = false
+                // Si iba a eliminarse o archivarse, no debe ocurrir más tarde sin pedirlo.
+                previousFolder?.let { model.folder = it }
+                previousFolder = null
+                leavesHome = false
+                opening.to(1f) { NoteTransition.showSource() }
+            }
+        }
+    }
+
+    override fun onStop() {
+        // Home gesture and task switching do not call finish(). Preserve
+        // unsaved edits even when the editor remains on the back stack.
+        if (permittedToSave && editorDirty && !isFinishing) {
+            AppScope.launch {
+                // Lo que se escriba mientras se guarda vuelve a marcarla como pendiente.
+                editorDirty = false
+                try {
+                    model.saveNote()
+                } catch (error: Exception) {
+                    editorDirty = true
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    android.util.Log.e("NotasLinkRecovery", "Failed to save note onStop: ${error.javaClass.simpleName}")
+                }
+            }
+        }
+        super.onStop()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putLong("id", if (permittedToSave) model.id
             else intent.getLongExtra(Constants.SelectedBaseNote, 0L))
+        // Una nota nueva aún no tiene id: su uuid permite reencontrarla si el proceso muere.
+        if (permittedToSave) outState.putString("uuid", model.uuid)
         if (permittedToSave) {
-            lifecycleScope.launch {
-                model.saveNote()
-                WidgetProvider.sendBroadcast(application, model.id)
+            AppScope.launch {
+                try {
+                    val savedId = model.saveNote()
+                    if (savedId > 0L) WidgetProvider.sendBroadcast(application, savedId)
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    android.util.Log.e("NotasLinkRecovery", "Failed to save note during state change", error)
+                }
             }
         }
     }
@@ -142,85 +361,85 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         model.type = type
         model.marker.color = ContextCompat.getColor(this, R.color.highlight)
         initialiseBinding()
-        setContentView(binding.root)
+        setupReveal(savedInstanceState != null)
+        setContentView(reveal)
+        KeyboardFollower.install(reveal, binding.FormatBar)
+        onBackPressedDispatcher.addCallback(this, back)
         pendingState = savedInstanceState
-        binding.ScrollView.visibility = View.GONE
+        content.visibility = View.GONE
     }
 
     override fun onAppAccessGranted() {
         if (noteLoadStarted) return
         noteLoadStarted = true
-        val id = pendingState?.getLong("id")
+        val requested = pendingState?.getLong("id")
             ?: intent.getLongExtra(Constants.SelectedBaseNote, 0L)
-        if (id == 0L) model.notebookId =
-            intent.getLongExtra(Constants.SelectedNotebookId, 0L)
-        if (id > 0L) {
-            requestFolderAccess(id) {
-                if (PinSecurity.noteLocked(this, id)) {
-                    PinDialogs.check(this, PinSecurity.noteKey(id), onVerified = {
-                        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                        loadAuthorizedNote(id)
-                    }, onCancel = { finish() })
-                } else loadAuthorizedNote(id)
-            }
-        } else loadAuthorizedNote(id)
+        val draft = pendingState?.getString("uuid")
+        lifecycleScope.launch {
+            val id = if (requested > 0L || draft.isNullOrBlank() || !model.isFirstInstance) requested
+                else withContext(Dispatchers.IO) {
+                    NotallyDatabase.getDatabase(application).getBaseNoteDao().getIdByUuid(draft)
+                } ?: 0L
+            openNote(id)
+        }
     }
 
-    private fun requestFolderAccess(noteId: Long, onGranted: () -> Unit) {
-        val note = NotallyDatabase.getDatabase(application).getBaseNoteDao().get(noteId)
-        val folder = note?.notebookId?.takeIf { it > 0L }?.let {
-            NotallyDatabase.getDatabase(application).getNotebookFolderDao().getNow(it)
-        }
-        if (folder == null || folder.passwordHash.isBlank()) {
-            onGranted()
+    private suspend fun openNote(id: Long) {
+        if (id == 0L) {
+            model.notebookId = intent.getLongExtra(Constants.SelectedNotebookId, 0L)
+            loadAuthorizedNote(id)
             return
         }
-        val entry = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = getString(R.string.notebook_password)
+        val folder = withContext(Dispatchers.IO) {
+            val database = NotallyDatabase.getDatabase(application)
+            database.getBaseNoteDao().get(id)?.notebookId?.takeIf { it > 0L }
+                ?.let(database.getNotebookFolderDao()::getNow)
         }
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(folder.name)
-            .setView(entry)
-            .setNegativeButton(R.string.cancel) { _, _ -> finish() }
-            .setPositiveButton(R.string.continue_, null).create()
-        dialog.setOnCancelListener { finish() }
-        dialog.setOnShowListener {
-            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-                .setOnClickListener {
-                    val secret = entry.text.toString().toCharArray()
-                    lifecycleScope.launch {
-                        val accepted = withContext(Dispatchers.Default) {
-                            try { NotebookPassword.verify(secret, folder.passwordHash) }
-                            finally { secret.fill('\u0000') }
-                        }
-                        if (accepted) {
-                            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                            dialog.dismiss()
-                            onGranted()
-                        } else entry.error = getString(R.string.notebook_wrong_password)
-                    }
-                }
+        val openNote = {
+            if (PinSecurity.noteLocked(this, id)) {
+                PinDialogs.check(this, PinSecurity.noteKey(id), onVerified = {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    loadAuthorizedNote(id)
+                }, onCancel = { finish() })
+            } else loadAuthorizedNote(id)
         }
-        dialog.show()
+        if (folder == null || folder.passwordHash.isBlank()) openNote()
+        else FolderAccess.request(this, folder, onCancel = { finish() }) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            openNote()
+        }
     }
 
     private fun loadAuthorizedNote(id: Long) {
         lifecycleScope.launch {
-            if (model.isFirstInstance) {
-                model.setState(id)
-                if (model.isNewNote && intent.action == Intent.ACTION_SEND) {
-                    handleSharedNote()
+            try {
+                if (model.isFirstInstance) {
+                    model.setState(id)
+                    if (model.isNewNote && intent.action == Intent.ACTION_SEND) {
+                        handleSharedNote()
+                    }
+                    model.isFirstInstance = false
                 }
-                model.isFirstInstance = false
+                permittedToSave = true
+                setupListeners()
+                setStateFromModel()
+                configureUI()
+                editorDirty = false
+                updateNoteSyncIndicator()
+                content.visibility = View.VISIBLE
+                binding.FormatBar.visibility = View.VISIBLE
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                // Rescate no destructivo de una nota cuyo formato no se pueda abrir.
+                // El registro y sus adjuntos siguen íntegros en Room.
+                permittedToSave = false
+                android.util.Log.e("NotasLinkRecovery", "Unable to open note ID $id", error)
+                Toast.makeText(this@NotallyActivity, R.string.something_went_wrong,
+                    Toast.LENGTH_LONG).show()
+                startActivity(Intent(this@NotallyActivity, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                finish()
             }
-            permittedToSave = true
-            setupListeners()
-            setStateFromModel()
-            configureUI()
-            editorDirty = false
-            updateNoteSyncIndicator()
-            binding.ScrollView.visibility = View.VISIBLE
         }
     }
 
@@ -297,11 +516,13 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
     open fun setupListeners() {
         binding.EnterTitle.doAfterTextChanged { text ->
             model.title = requireNotNull(text).trim().toString()
-            updateCharacterCount()
             markNoteEdited()
         }
         if (model.type == Type.NOTE) {
-            binding.EnterBody.doAfterTextChanged {
+            binding.EnterBody.doAfterTextChanged { editable ->
+                // Always keep the model synchronized with the actual editor.
+                // Link-only changes are also bound explicitly in TakeNote.
+                if (editable != null) model.body = editable
                 updateCharacterCount()
                 markNoteEdited()
             }
@@ -309,16 +530,34 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
     }
 
     private fun updateCharacterCount() {
-        if (model.type != Type.NOTE) return
-        val title = binding.EnterTitle.text?.toString().orEmpty()
-        val body = model.body.toString()
-        val count = title.codePointCount(0, title.length) + body.codePointCount(0, body.length)
-        binding.CharacterCount.text = resources.getQuantityString(R.plurals.notas_character_count, count, count)
+        if (model.type == Type.LIST) {
+            val total = model.items.count { it.body.isNotBlank() }
+            val completed = model.items.count { it.body.isNotBlank() && it.checked }
+            binding.WordCount.text = resources.getQuantityString(
+                R.plurals.notas_tasks_total, total, total)
+            binding.CharacterCount.text = resources.getQuantityString(
+                R.plurals.notas_tasks_completed, completed, completed)
+            return
+        }
+        val body = model.body.toString().replace("\uFFFC", "")
+        val characters = body.codePointCount(0, body.length)
+        val words = Regex("""[\p{L}\p{N}]+(?:['’_-][\p{L}\p{N}]+)*""")
+            .findAll(body).count()
+        binding.WordCount.text = resources.getQuantityString(
+            R.plurals.notas_word_count, words, words)
+        binding.CharacterCount.text = resources.getQuantityString(
+            R.plurals.notas_character_count, characters, characters)
     }
 
     open fun setStateFromModel() {
-        val formatter = DateFormat.getDateInstance(DateFormat.MEDIUM)
-        binding.DateCreated.text = formatter.format(model.timestamp)
+        // Guardamos timestamp original: no usar la hora del dispositivo
+        // en cada apertura ni reemplazarlo por la última modificación.
+        val dateFormatter = DateFormat.getDateInstance(DateFormat.MEDIUM)
+        val timeFormatter = android.text.format.DateFormat.getTimeFormat(this)
+        val createdAt = java.util.Date(model.timestamp)
+        binding.DateCreated.text =
+            "${dateFormatter.format(createdAt)} · ${timeFormatter.format(createdAt)}"
+        updateMetadataAccessibility()
 
         binding.EnterTitle.setText(model.title)
         updateCharacterCount()
@@ -443,7 +682,7 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
     private fun share() {
         val body = when (type) {
             Type.NOTE -> model.body
-            Type.LIST -> Operations.getBody(model.items)
+            Type.LIST -> Operations.getSharedBody(this, model.items)
         }
         Operations.shareNote(this, model.title, body)
     }
@@ -454,28 +693,36 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         startActivityForResult(intent, REQUEST_SELECT_LABELS)
     }
 
-    private fun delete() {
-        model.folder = Folder.DELETED
+    private fun moveAndClose(folder: Folder) {
+        if (closing) return
+        previousFolder = model.folder
+        model.folder = folder
+        leavesHome = true
         finish()
     }
 
-    private fun restore() {
-        model.folder = Folder.NOTES
-        finish()
-    }
+    private fun delete() = moveAndClose(Folder.DELETED)
 
-    private fun archive() {
-        model.folder = Folder.ARCHIVED
-        finish()
-    }
+    private fun restore() = moveAndClose(Folder.NOTES)
+
+    private fun archive() = moveAndClose(Folder.ARCHIVED)
 
     private fun deleteForever() {
         MaterialAlertDialogBuilder(this)
             .setMessage(R.string.delete_note_forever)
             .setPositiveButton(R.string.delete) { _, _ ->
-                lifecycleScope.launch {
-                    model.deleteBaseNote()
-                    super.finish()
+                // Desde aquí nada puede volver a guardarla, ni al salir ni al ir a segundo plano.
+                permittedToSave = false
+                AppScope.launch {
+                    try {
+                        model.deleteBaseNote()
+                        leavesHome = true
+                        finish()
+                    } catch (error: Exception) {
+                        permittedToSave = true
+                        android.util.Log.e("NotasEditor", "Unable to delete note: ${error.javaClass.simpleName}")
+                        Toast.makeText(application, R.string.something_went_wrong, Toast.LENGTH_LONG).show()
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
@@ -500,77 +747,165 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         }
     }
 
-    private fun applyNoteAppearance(noteColor: NoteColor) {
+    private fun applyNoteAppearance(noteColor: NoteColor, smartOverride: Int? = null) {
+        // Modo Inteligente se recalcula al cambiar la primera foto.
+        // El resultado en background solo se aplica si la nota sigue igual.
+        if (smartOverride == null) {
+            smartColorJob?.cancel()
+            smartColorJob = null
+            if (noteColor == NoteColor.INTELLIGENT) {
+                val filename = model.images.value.firstOrNull()?.name
+                if (filename != null) {
+                    smartColorJob = lifecycleScope.launch {
+                        val dominant = com.omgodse.notally.miscellaneous.SmartNoteColor
+                            .dominant(application, model.imageRoot, filename)
+                        if (dominant != null && model.color.value == NoteColor.INTELLIGENT &&
+                            model.images.value.firstOrNull()?.name == filename) {
+                            applyNoteAppearance(noteColor,
+                                com.omgodse.notally.miscellaneous.SmartNoteColor.actualColor(dominant))
+                        }
+                    }
+                }
+            }
+        }
         val isAmoled = com.omgodse.notally.preferences.Preferences
             .getInstance(application).isAmoledTheme()
-        val colorInt = if (isAmoled && noteColor == NoteColor.DEFAULT) Color.BLACK
+        val colorInt = smartOverride ?:
+            if (isAmoled && (noteColor == NoteColor.DEFAULT ||
+                    noteColor == NoteColor.INTELLIGENT)) Color.BLACK
             else Operations.extractColor(noteColor, this)
-        // Si la nota no tiene fondo propio, hereda automáticamente el de su carpeta.
-        // El nombre del archivo es aleatorio; el contenido permanece cifrado.
-        val effectiveWallpaper = model.wallpaperName.ifBlank {
-            if (model.notebookId > 0L) {
-                NotallyDatabase.getDatabase(application).getNotebookFolderDao()
-                    .getNow(model.notebookId)?.wallpaperName.orEmpty()
-            } else ""
-        }
-        val wallpaperFile = effectiveWallpaper.takeIf { it.isNotBlank() }
-            ?.let { File(application.filesDir, "SecureMedia/Wallpapers/$it") }
-
+        loadWallpaper()
         var backgroundColor = colorInt
         var hasWallpaper = false
-        var foreground = if (androidx.core.graphics.ColorUtils.calculateLuminance(colorInt) < 0.48)
+        var foreground = if (smartOverride != null)
+            com.omgodse.notally.miscellaneous.SmartNoteColor.textColor(colorInt)
+        else if (androidx.core.graphics.ColorUtils.calculateLuminance(colorInt) < 0.48)
             Color.WHITE else 0xFF222225.toInt()
-        if (wallpaperFile != null && wallpaperFile.exists()) {
-            try {
-                val bitmap = SecureMedia.openDecrypted(application, wallpaperFile).use {
-                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply {
-                        inSampleSize = 4
-                    })
-                }
-                if (bitmap != null) {
-                    val avg = NoteWallpaperDrawable.average(bitmap)
-                    val darkText = androidx.core.graphics.ColorUtils.calculateLuminance(avg) > 0.6
-                    foreground = if (darkText) 0xFF151924.toInt() else Color.WHITE
-                    backgroundColor = avg
-                    binding.root.background = NoteWallpaperDrawable(bitmap, darkText)
-                    hasWallpaper = true
-                }
-            } catch (_: Exception) { hasWallpaper = false }
+        wallpaper?.second?.let { bitmap ->
+            val avg = NoteWallpaperDrawable.average(bitmap)
+            val darkText = androidx.core.graphics.ColorUtils.calculateLuminance(avg) > 0.6
+            foreground = if (darkText) 0xFF151924.toInt() else Color.WHITE
+            backgroundColor = avg
+            binding.root.background = NoteWallpaperDrawable(bitmap, darkText)
+            hasWallpaper = true
         }
         // El lienzo de escritura conserva su color real: en AMOLED se mantiene
         // #000000, sin gradientes ni velos que afecten la legibilidad.
         if (!hasWallpaper) binding.root.setBackgroundColor(colorInt)
-        val surface = if (hasWallpaper) Color.TRANSPARENT else colorInt
-        binding.RecyclerView.setBackgroundColor(surface)
-        binding.Toolbar.setBackgroundColor(surface)
-        binding.Search.setBackgroundColor(surface)
-        binding.ToolbarContainer.setBackgroundColor(surface)
+        // Encabezado opaco: el contenido nunca debe leerse tras los iconos.
+        val headerSurface = if (hasWallpaper) backgroundColor else colorInt
+        binding.RecyclerView.setBackgroundColor(if (hasWallpaper) Color.TRANSPARENT else colorInt)
+        reveal.contentColor = headerSurface
+        paintFormatBar(foreground, headerSurface)
+        onForegroundChanged(foreground)
+        binding.ToolbarContainer.setBackgroundColor(headerSurface)
+        binding.Toolbar.setBackgroundColor(headerSurface)
+        binding.Search.setBackgroundColor(headerSurface)
         binding.EnterTitle.setTextColor(foreground)
         binding.EnterBody.setTextColor(foreground)
         binding.EnterTitle.setHintTextColor(
             androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 165))
         binding.EnterBody.setHintTextColor(
             androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 165))
-        val pill = if (foreground == Color.WHITE) 0x4D000000 else 0x44FFFFFF
-        listOf(binding.DateCreated, binding.CharacterCount).forEach { view ->
-            view.background = GradientDrawable().apply {
-                setColor(pill)
-                cornerRadius = 999f * resources.displayMetrics.density
-            }
-            view.setTextColor(foreground)
+        val metadataColor = androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 180)
+        listOf(binding.DateCreated, binding.WordCount,
+            binding.CharacterCount, binding.StatsSeparator).forEach { view ->
+            view.background = null
+            view.setTextColor(metadataColor)
         }
+        binding.DateIcon.imageTintList = ColorStateList.valueOf(metadataColor)
+        binding.StatsChevron.imageTintList = ColorStateList.valueOf(metadataColor)
         for (i in 0 until binding.Toolbar.menu.size()) {
             binding.Toolbar.menu.getItem(i).icon?.mutate()?.setTint(foreground)
         }
         binding.Toolbar.navigationIcon?.mutate()?.setTint(foreground)
-        syncActionButton?.imageTintList = ColorStateList.valueOf(foreground)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             window.statusBarColor = Color.TRANSPARENT
             androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                .isAppearanceLightStatusBars = if (hasWallpaper) false
-                else androidx.core.graphics.ColorUtils.calculateLuminance(backgroundColor) > 0.55
+                .isAppearanceLightStatusBars = androidx.core.graphics.ColorUtils.calculateLuminance(backgroundColor) > 0.55
         }
     }
+
+    /**
+     * Si la nota no tiene fondo propio, hereda el de su carpeta. Consultar la carpeta y
+     * descifrar la foto ocurre fuera del hilo principal; solo se repinta si algo cambió.
+     */
+    private fun loadWallpaper() {
+        wallpaperJob?.cancel()
+        val own = model.wallpaperName
+        val notebook = model.notebookId
+        wallpaperJob = lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                try {
+                    val name = own.ifBlank {
+                        if (notebook > 0L) NotallyDatabase.getDatabase(application).getNotebookFolderDao()
+                            .getNow(notebook)?.wallpaperName.orEmpty() else ""
+                    }
+                    val file = File(application.filesDir, "SecureMedia/Wallpapers/$name")
+                    if (name.isBlank() || !file.exists()) null
+                    else if (wallpaper?.first == name) wallpaper
+                    else SecureMedia.openDecrypted(application, file).use {
+                        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = 4 })
+                    }?.let { name to it }
+                } catch (_: Exception) { null }
+            }
+            if (loaded?.first != wallpaper?.first) {
+                wallpaper = loaded
+                applyNoteAppearance(model.color.value)
+            }
+        }
+    }
+
+    // --- Barra de formato
+
+    private val formatButtons = ArrayList<ImageButton>()
+    private var formatActive = Color.GRAY
+
+    /** Cada editor añade los suyos; foto, audio y dibujo son comunes. */
+    protected open fun setupFormatBar() {
+        addFormatButton(R.drawable.solar_gallery, R.string.add_images) { selectImages() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            addFormatButton(R.drawable.record_audio, R.string.record_audio) { checkAudioPermission() }
+        }
+        addFormatButton(R.drawable.notas_draw, R.string.draw_with_finger) { draw() }
+    }
+
+    protected fun addFormatButton(icon: Int, description: Int, action: () -> Unit): ImageButton {
+        val button = ImageButton(this).apply {
+            setImageResource(icon)
+            contentDescription = getString(description)
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            background = pressable(radius = dp(20f))
+            setPadding(0, dp(9), 0, dp(9))
+            Springs.pressable(this)
+            setOnClickListener { action() }
+        }
+        binding.FormatBar.addView(button, LinearLayout.LayoutParams(0, dp(40), 1f))
+        formatButtons += button
+        return button
+    }
+
+    private fun paintFormatBar(foreground: Int, surface: Int) {
+        // El fondo sale del color de la nota para combinar con cualquier color o foto.
+        val bar = androidx.core.graphics.ColorUtils.blendARGB(surface, foreground, 0.11f)
+        binding.FormatBar.background = rounded(bar, dp(26f))
+        formatActive = androidx.core.graphics.ColorUtils.blendARGB(surface, foreground, 0.28f)
+        formatButtons.forEach { it.imageTintList = ColorStateList.valueOf(foreground) }
+        onFormatStateChanged()
+    }
+
+    protected open fun onFormatStateChanged() {}
+
+    /** El texto cambia de color según el fondo de la nota. */
+    protected open fun onForegroundChanged(color: Int) {}
+
+    protected fun setFormatActive(button: ImageButton, active: Boolean) {
+        if (button.isSelected == active && active) return
+        button.isSelected = active
+        button.background = pressable(if (active) rounded(formatActive, dp(14f)) else null, dp(14f))
+    }
+
+    private fun draw() = startActivityForResult(Intent(this, DrawingActivity::class.java), REQUEST_ADD_IMAGES)
 
     private fun setupColor() {
         model.color.observe(this, Observer { color ->
@@ -604,6 +939,9 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
             if (permittedToSave) markNoteEdited()
             adapter.submitList(list)
             binding.ImagePreview.isVisible = list.isNotEmpty()
+            if (model.color.value == NoteColor.INTELLIGENT) {
+                applyNoteAppearance(NoteColor.INTELLIGENT)
+            }
         })
 
         val dialogBinding = DialogProgressBinding.inflate(layoutInflater)
@@ -780,7 +1118,7 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
 
 
     private fun setupSearch() {
-        binding.Search.setNavigationOnClickListener { onBackPressed() }
+        binding.Search.setNavigationOnClickListener { model.closeSearch() }
 
         val menu = binding.Search.menu
         menu.add(R.string.previous, R.drawable.previous) { model.findPrevious() }
@@ -846,24 +1184,35 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         }
     }
 
+    private var noteSyncJob: kotlinx.coroutines.Job? = null
+
     private fun updateNoteSyncIndicator() {
         val button = syncActionButton ?: return
-        val note = if (model.id > 0L && !editorDirty) {
-            NotallyDatabase.getDatabase(application).getBaseNoteDao().get(model.id)
-        } else null
-        val synced = note != null && !editorDirty && RoseDriveState.noteSynced(this, note)
-        button.setImageResource(if (synced) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
-        button.imageTintList = ColorStateList.valueOf(
-            if (synced) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
-        button.contentDescription = getString(if (synced) R.string.sync_note_uploaded else R.string.sync_note_pending)
+        val id = model.id
+        val dirty = editorDirty
+        noteSyncJob?.cancel()
+        noteSyncJob = lifecycleScope.launch {
+            // Leer y descifrar la nota no debe ocurrir en el hilo principal.
+            val synced = !dirty && id > 0L && kotlinx.coroutines.withContext(
+                kotlinx.coroutines.Dispatchers.IO) {
+                NotallyDatabase.getDatabase(application).getBaseNoteDao().get(id)
+                    ?.let { RoseDriveState.noteSynced(this@NotallyActivity, it) } == true
+            }
+            button.setImageResource(if (synced) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
+            button.imageTintList = ColorStateList.valueOf(
+                androidx.core.content.ContextCompat.getColor(this@NotallyActivity,
+                    if (synced) R.color.NotasGoldInk else R.color.NotasMuted))
+            button.contentDescription = getString(
+                if (synced) R.string.sync_note_uploaded else R.string.sync_note_pending)
+        }
     }
 
     private fun forceCurrentNoteSync() {
         lifecycleScope.launch {
             // Guarda el contenido actual antes de crear la copia cifrada.
             if (permittedToSave) {
-                model.saveNote()
-                editorDirty = false
+                val savedId = model.saveNote()
+                if (savedId > 0L) editorDirty = false
             }
             if (BackupScheduler.force(application)) {
                 Toast.makeText(this@NotallyActivity, R.string.sync_queued, Toast.LENGTH_SHORT).show()
@@ -884,7 +1233,7 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         val sync = ImageButton(this).apply {
             layoutParams = android.view.ViewGroup.LayoutParams((44 * dp).toInt(), (42 * dp).toInt())
             background = android.graphics.drawable.RippleDrawable(
-                ColorStateList.valueOf(0x33F1C45B), null, null)
+                ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(this@NotallyActivity.goldInk, 0x33)), null, null)
             setPadding((10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt(), (10 * dp).toInt())
             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             setOnClickListener { forceCurrentNoteSync() }
@@ -921,6 +1270,10 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         })
         val palette = DialogColorBinding.inflate(layoutInflater)
         palette.RecyclerView.adapter = colorAdapter
+        palette.IntelligentOption.setOnClickListener {
+            dialog.dismiss()
+            model.color.value = NoteColor.INTELLIGENT
+        }
         dialog.setView(palette.root)
         dialog.show()
     }
@@ -935,42 +1288,13 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
                 .setTitle(R.string.notebook_move)
                 .setItems(labels.toTypedArray()) { _, which ->
                     val folder = folders.getOrNull(which - 1)
-                    if (folder == null || folder.passwordHash.isEmpty()) {
+                    val move = {
                         model.notebookId = folder?.id ?: 0L
                         markNoteEdited()
                         applyNoteAppearance(model.color.value)
-                    } else {
-                        val input = EditText(this@NotallyActivity).apply {
-                            inputType = InputType.TYPE_CLASS_TEXT or
-                                InputType.TYPE_TEXT_VARIATION_PASSWORD
-                        }
-                        val dialog = MaterialAlertDialogBuilder(this@NotallyActivity)
-                            .setTitle(folder.name)
-                            .setView(input)
-                            .setNegativeButton(R.string.cancel, null)
-                            .setPositiveButton(R.string.continue_, null).create()
-                        dialog.setOnShowListener {
-                            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-                                .setOnClickListener {
-                                    val secret = input.text.toString().toCharArray()
-                                    lifecycleScope.launch {
-                                        val verified = withContext(Dispatchers.Default) {
-                                            try { NotebookPassword.verify(secret, folder.passwordHash) }
-                                            finally { secret.fill('\u0000') }
-                                        }
-                                        if (verified) {
-                                            model.notebookId = folder.id
-                                            markNoteEdited()
-                                            applyNoteAppearance(model.color.value)
-                                            dialog.dismiss()
-                                        } else {
-                                            input.error = getString(R.string.notebook_wrong_password)
-                                        }
-                                    }
-                                }
-                        }
-                        dialog.show()
                     }
+                    if (folder == null) move()
+                    else FolderAccess.request(this@NotallyActivity, folder, onVerified = move)
                 }.show()
         }
     }
@@ -979,125 +1303,131 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
     protected open fun showIncomingLinks() {}
 
     private fun showActionsSheet() {
-        val dialog = BottomSheetDialog(this)
-        val sheetSurface = com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0xFFF5F5F7.toInt())
-        val sheetText = com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface, 0xFF1C1C1E.toInt())
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (20 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad + (12 * resources.displayMetrics.density).toInt())
-            background = GradientDrawable().apply {
-                setColor(sheetSurface)
-                val radius = 28f * resources.displayMetrics.density
-                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
-            }
+        val sheet = Sheet(this)
+        val locked = model.id > 0L && PinSecurity.noteLocked(this, model.id)
+        val tiles = LinearLayout(this)
+        fun tile(title: Int, icon: Int, handler: () -> Unit) {
+            tiles.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER
+                background = pressable(rounded(surface, dp(16f)), dp(16f))
+                addView(ImageView(this@NotallyActivity).apply {
+                    setImageResource(icon)
+                    imageTintList = ColorStateList.valueOf(goldInk)
+                }, LinearLayout.LayoutParams(dp(23), dp(23)))
+                addView(TextView(this@NotallyActivity).apply {
+                    setText(title)
+                    textSize = 12f
+                    maxLines = 1
+                    setTextColor(ink)
+                    typeface = regularFont
+                    gravity = android.view.Gravity.CENTER
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(dp(4), dp(5), dp(4), 0)
+                }, LinearLayout.LayoutParams(-1, -2))
+                Springs.pressable(this)
+                setOnClickListener { sheet.dismiss(); handler() }
+            }, LinearLayout.LayoutParams(0, dp(70), 1f).apply { if (tiles.childCount > 0) marginStart = dp(8) })
         }
-        val title = TextView(this).apply {
-            text = getString(R.string.note_actions)
-            setTextColor(sheetText)
-            textSize = 19f
-            setPadding(12, 0, 0, (12 * resources.displayMetrics.density).toInt())
-        }
-        container.addView(title)
-        fun action(titleId: Int, iconId: Int, handler: () -> Unit) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                minimumHeight = (55 * resources.displayMetrics.density).toInt()
-                background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(0x33F1C45B), null, null
-                )
-            }
-            val icon = ImageView(this).apply {
-                setImageResource(iconId)
-                imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
-            }
-            row.addView(icon, LinearLayout.LayoutParams((25 * resources.displayMetrics.density).toInt(), (25 * resources.displayMetrics.density).toInt()).apply {
-                marginStart = (10 * resources.displayMetrics.density).toInt()
-                marginEnd = (16 * resources.displayMetrics.density).toInt()
-            })
-            val label = TextView(this).apply {
-                setText(titleId)
-                setTextColor(sheetText)
-                textSize = 15f
-                typeface = androidx.core.content.res.ResourcesCompat.getFont(this@NotallyActivity, R.font.notas_sans)
-            }
-            row.addView(label)
-            row.setOnClickListener { dialog.dismiss(); handler() }
-            container.addView(row)
-        }
-        action(R.string.labels, R.drawable.label) { label() }
+        tile(if (model.pinned.value) R.string.unpin else R.string.pin,
+            if (model.pinned.value) R.drawable.unpin else R.drawable.pin) { model.togglePin() }
+        tile(R.string.notas_tile_move, R.drawable.notas_nav_folder) { moveToNotebook() }
+        if (locked) tile(R.string.notas_tile_unlock, R.drawable.notas_lock) { removePin() }
+        else tile(R.string.notas_tile_lock, R.drawable.notas_lock) { lockNote() }
+        tile(R.string.notas_tile_remind, R.drawable.reminder) { checkNotificationPermission() }
+        sheet.content.addView(tiles, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+
+        val note = sheet.content.section()
         if (model.type == Type.NOTE) {
-            action(R.string.search, R.drawable.search) { model.searchEnabled.value = true }
-            action(R.string.backlinks, R.drawable.search) { showIncomingLinks() }
+            note.row(R.string.search, R.drawable.search, onClick = sheet.closing { model.searchEnabled.value = true })
         }
-        action(R.string.add_images, R.drawable.add_images) { selectImages() }
-        action(R.string.draw_with_finger, R.drawable.notas_draw) {
-            startActivityForResult(Intent(this, DrawingActivity::class.java), REQUEST_ADD_IMAGES)
+        note.row(R.string.labels, R.drawable.label, onClick = sheet.closing { label() })
+        if (model.type == Type.NOTE) {
+            note.row(R.string.backlinks, R.drawable.solar_backlink, onClick = sheet.closing { showIncomingLinks() })
         }
-        action(R.string.change_color, R.drawable.change_color) { showNoteColorPicker() }
-        action(R.string.wallpaper_custom, R.drawable.add_images) {
-            val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+        note.row(R.string.share, R.drawable.share, onClick = sheet.closing { share() })
+
+        val add = sheet.content.section()
+        add.row(R.string.add_images, R.drawable.solar_gallery, onClick = sheet.closing { selectImages() })
+        add.row(R.string.draw_with_finger, R.drawable.notas_draw, onClick = sheet.closing { draw() })
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            add.row(R.string.record_audio, R.drawable.record_audio, onClick = sheet.closing { checkAudioPermission() })
+        }
+
+        val look = sheet.content.section()
+        look.row(R.string.change_color, R.drawable.change_color, onClick = sheet.closing { showNoteColorPicker() })
+        look.row(R.string.wallpaper_custom, R.drawable.solar_wallpaper, onClick = sheet.closing {
+            startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply {
                 type = "image/*"
                 addCategory(Intent.CATEGORY_OPENABLE)
                 putExtra(Intent.EXTRA_LOCAL_ONLY, true)
-            }
-            startActivityForResult(intent, REQUEST_NOTE_WALLPAPER)
-        }
+            }, REQUEST_NOTE_WALLPAPER)
+        })
         if (model.wallpaperName.isNotBlank()) {
-            action(R.string.wallpaper_remove, R.drawable.delete) {
+            look.row(R.string.wallpaper_remove, R.drawable.solar_clear, onClick = sheet.closing {
                 model.wallpaperName = ""
                 markNoteEdited()
                 applyNoteAppearance(model.color.value)
-            }
+            })
         }
-        action(R.string.notebook_move, R.drawable.notas_nav_folder) { moveToNotebook() }
-        if (PinSecurity.noteLocked(this, model.id)) {
-            action(R.string.remove_note_pin, R.drawable.notas_lock) {
-                PinDialogs.check(this, PinSecurity.noteKey(model.id), onVerified = {
-                    PinSecurity.removeNotePin(this, model.id)
-                    WidgetProvider.sendBroadcast(application, model.id)
-                })
-            }
+        if (locked && BiometricSecurity.supported(this)) {
+            val enabled = BiometricSecurity.isEnabled(this, PinSecurity.noteKey(model.id))
+            sheet.content.section().row(
+                if (enabled) R.string.disable_note_biometric else R.string.enable_note_biometric,
+                R.drawable.solar_key, onClick = sheet.closing { toggleNoteBiometric() })
+        }
+
+        if (model.folder != Folder.DELETED) {
+            val archived = model.folder == Folder.ARCHIVED
+            sheet.content.section().row(
+                if (archived) R.string.unarchive else R.string.archive,
+                if (archived) R.drawable.unarchive else R.drawable.archive,
+                onClick = sheet.closing { if (archived) restore() else archive() })
+            sheet.content.section().row(R.string.delete, R.drawable.delete, danger = true,
+                onClick = sheet.closing { delete() })
         } else {
-            action(R.string.lock_note, R.drawable.notas_lock) {
-                PinDialogs.setup(this) { pin ->
-                    PinSecurity.setNotePin(this, model.id, pin)
-                    WidgetProvider.sendBroadcast(application, model.id)
+            sheet.content.section().row(R.string.restore, R.drawable.restore, onClick = sheet.closing { restore() })
+            sheet.content.section().row(R.string.delete_forever, R.drawable.delete, danger = true,
+                onClick = sheet.closing { deleteForever() })
+        }
+        sheet.show()
+    }
+
+    private fun toggleNoteBiometric() {
+        val key = PinSecurity.noteKey(model.id)
+        PinDialogs.check(this, key, onVerified = {
+            if (BiometricSecurity.isEnabled(this, key)) {
+                BiometricSecurity.setEnabled(this, key, false)
+            } else {
+                BiometricSecurity.authenticate(this,
+                    getString(R.string.biometric_unlock), onAuthenticated = {
+                        BiometricSecurity.setEnabled(this, key, true)
+                    }, onFallback = {})
+            }
+        })
+    }
+
+    private fun removePin() {
+        PinDialogs.check(this, PinSecurity.noteKey(model.id), onVerified = {
+            PinSecurity.removeNotePin(this, model.id)
+            WidgetProvider.sendBroadcast(application, model.id)
+        })
+    }
+
+    private fun lockNote() {
+        if (!model.hasMeaningfulContent()) {
+            Toast.makeText(this, R.string.notas_add_content_before_lock, Toast.LENGTH_SHORT).show()
+            return
+        }
+        PinDialogs.setup(this) { pin ->
+            lifecycleScope.launch {
+                val savedId = model.saveNote()
+                if (savedId > 0L) {
+                    PinSecurity.setNotePin(this@NotallyActivity, savedId, pin)
+                    WidgetProvider.sendBroadcast(application, savedId)
                 }
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) action(R.string.record_audio, R.drawable.record_audio) { checkAudioPermission() }
-        action(R.string.set_reminder, R.drawable.reminder) { checkNotificationPermission() }
-        when (model.folder) {
-            Folder.NOTES -> {
-                action(R.string.archive, R.drawable.archive) { archive() }
-                action(R.string.delete, R.drawable.delete) { delete() }
-            }
-            Folder.DELETED -> {
-                action(R.string.restore, R.drawable.restore) { restore() }
-                action(R.string.delete_forever, R.drawable.delete) { deleteForever() }
-            }
-            Folder.ARCHIVED -> {
-                action(R.string.unarchive, R.drawable.unarchive) { restore() }
-                action(R.string.delete, R.drawable.delete) { delete() }
-            }
-        }
-        // Las acciones aumentaron con los backlinks; mantenerlas desplazables
-        // en pantallas pequeñas sin recortar las últimas opciones.
-        dialog.setContentView(android.widget.ScrollView(this).apply {
-            isFillViewport = false
-            addView(container)
-        })
-        dialog.setOnShowListener {
-            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
-                backgroundTintList = null
-                background = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-                clipToOutline = false
-            }
-            dialog.window?.navigationBarColor = sheetSurface
-        }
-        dialog.show()
     }
 
     private fun initialiseBinding() {
@@ -1105,18 +1435,21 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         when (type) {
             Type.NOTE -> {
                 binding.AddItem.visibility = View.GONE
-                binding.RecyclerView.visibility = View.GONE
-                binding.CharacterCount.visibility = View.VISIBLE
+                (binding.RecyclerView.parent as ViewGroup).removeView(binding.RecyclerView)
             }
             Type.LIST -> {
                 binding.EnterBody.visibility = View.GONE
+                splitChecklist()
             }
         }
+        setupCollapsibleMetadata()
 
         val bodySize = TextSize.getDisplayBodySize(model.textSize)
 
+        binding.EnterTitle.typeface = androidx.core.content.res.ResourcesCompat.getFont(
+            this, R.font.notas_sans).let { android.graphics.Typeface.create(it, android.graphics.Typeface.BOLD) }
         binding.EnterTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, TextSize.getEditTitleSize(model.textSize))
-        binding.DateCreated.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        binding.DateCreated.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         binding.Reminder.setTextSize(TypedValue.COMPLEX_UNIT_SP, bodySize)
         binding.EnterBody.setTextSize(TypedValue.COMPLEX_UNIT_SP, TextSize.getEditBodySize(model.textSize))
 
@@ -1131,11 +1464,35 @@ abstract class NotallyActivity(private val type: Type) : NotasBaseActivity() {
         setupReminder()
         setupToolbar()
         setupSearch()
+        setupFormatBar()
         updateCharacterCount()
 
         binding.root.isSaveFromParentEnabled = false
     }
 
+
+    /** Cabecera y final de una lista: filas de su propia RecyclerView, que así recicla las tareas. */
+    protected lateinit var checklistTop: LinearLayout
+        private set
+    protected lateinit var checklistBottom: LinearLayout
+        private set
+
+    private fun splitChecklist() {
+        fun group(vararg views: View) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            views.forEach { view ->
+                (view.parent as ViewGroup).removeView(view)
+                addView(view)
+            }
+        }
+        checklistTop = group(binding.ImagePreview, binding.EnterTitle, binding.InfoPills, binding.Reminder)
+        checklistBottom = group(binding.AudioHeader, binding.AudioRecyclerView, binding.LabelGroup)
+        listOf<View>(binding.RecyclerView, binding.AddItem).forEach { (it.parent as ViewGroup).removeView(it) }
+        val position = binding.root.indexOfChild(binding.ScrollView)
+        binding.root.removeView(binding.ScrollView)
+        binding.RecyclerView.overScrollMode = View.OVER_SCROLL_ALWAYS
+        binding.root.addView(binding.RecyclerView, position, LinearLayout.LayoutParams(-1, 0, 1f))
+    }
 
     private fun bindPinned(item: MenuItem, pinned: Boolean) {
         val icon: Int

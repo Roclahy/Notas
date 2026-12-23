@@ -1,5 +1,6 @@
 package com.omgodse.notally.fragments
 
+import android.content.Context
 import android.view.Menu
 import android.view.MenuInflater
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -8,12 +9,11 @@ import com.omgodse.notally.miscellaneous.add
 
 class Deleted : NotallyFragment() {
 
-    override fun onCreateOptionsMenu(menu: Menu, inflater: MenuInflater) {
-        menu.add(R.string.delete_all, R.drawable.delete_all) { deleteAllNotes() }
-    }
+    override val emptyMessage = R.string.notas_empty_deleted
 
+    override fun screenTitle(context: Context): CharSequence = context.getString(R.string.deleted)
 
-    private fun deleteAllNotes() {
+    fun deleteAllNotes() {
         MaterialAlertDialogBuilder(requireContext())
             .setMessage(R.string.delete_all_notes)
             .setPositiveButton(R.string.delete) { _, _ -> model.deleteAllBaseNotes() }

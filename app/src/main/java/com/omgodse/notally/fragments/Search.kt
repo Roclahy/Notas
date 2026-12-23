@@ -16,6 +16,16 @@ import com.omgodse.notally.room.Folder
 
 class Search : NotallyFragment() {
 
+    override fun screenTitle(context: Context): CharSequence = context.getString(R.string.search)
+
+    override fun showCount(count: Int) {
+        super.showCount(count)
+        // Sin texto que buscar no hay resultados que contar.
+        val searching = model.searchQuery.value.first.isNotEmpty()
+        binding?.EmptyText?.setText(if (searching) R.string.notas_empty_search else R.string.notas_search_hint)
+        if (!searching) binding?.Subtitle?.text = null
+    }
+
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         binding?.Notes?.background = getRippleDrawable(requireContext())
@@ -30,9 +40,6 @@ class Search : NotallyFragment() {
         binding?.RadioGroup?.check(checked)
 
         binding?.RadioGroup?.visibility = View.VISIBLE
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            binding?.RecyclerView?.scrollIndicators = View.SCROLL_INDICATOR_TOP
-        }
 
         binding?.RadioGroup?.setOnCheckedChangeListener { _, checkedId ->
             when (checkedId) {

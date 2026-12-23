@@ -1,125 +1,159 @@
 package com.omgodse.notally.activities
 
+import com.omgodse.notally.miscellaneous.IO
+import com.omgodse.notally.miscellaneous.pressable
+import androidx.activity.OnBackPressedCallback
 import android.app.Activity
 import android.content.Intent
 import android.content.res.ColorStateList
-import android.graphics.Color as AndroidColor
 import android.graphics.drawable.GradientDrawable
-import android.widget.LinearLayout
-import android.widget.TextView
-import android.widget.ImageView
-import android.widget.EditText
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
-import android.view.Gravity
-import android.view.ViewGroup
-import android.text.InputType
-import com.omgodse.notally.security.NotebookPassword
-import com.omgodse.notally.room.NotebookFolder
-import com.omgodse.notally.miscellaneous.Constants
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import android.net.Uri
 import android.os.Bundle
 import android.print.PostPDFGenerator
 import android.view.Menu
-import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.viewModels
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
-import androidx.core.view.GravityCompat
+import androidx.core.graphics.ColorUtils
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.forEach
+import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.core.widget.doAfterTextChanged
-import androidx.drawerlayout.widget.DrawerLayout
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavController
-import androidx.navigation.NavDestination
 import androidx.navigation.fragment.NavHostFragment
 import androidx.navigation.navOptions
-import androidx.navigation.ui.AppBarConfiguration
-import androidx.navigation.ui.navigateUp
-import androidx.navigation.ui.setupActionBarWithNavController
+import androidx.transition.AutoTransition
 import androidx.transition.TransitionManager
+import androidx.transition.TransitionSet
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.transition.MaterialFade
+import com.google.android.material.snackbar.Snackbar
 import com.omgodse.notally.MenuDialog
 import com.omgodse.notally.R
-import com.omgodse.notally.security.NoteWallpaperStore
-import com.omgodse.notally.backup.RoseDriveState
 import com.omgodse.notally.backup.BackupScheduler
+import com.omgodse.notally.backup.RoseDriveState
 import com.omgodse.notally.databinding.ActivityMainBinding
 import com.omgodse.notally.databinding.DialogColorBinding
+import com.omgodse.notally.fragments.Deleted
+import com.omgodse.notally.fragments.Labels
+import com.omgodse.notally.fragments.NotallyFragment
+import com.omgodse.notally.fragments.Screen
+import com.omgodse.notally.miscellaneous.Constants
 import com.omgodse.notally.miscellaneous.Operations
 import com.omgodse.notally.miscellaneous.add
 import com.omgodse.notally.miscellaneous.applySpans
+import com.omgodse.notally.miscellaneous.dangerInk
+import com.omgodse.notally.miscellaneous.dp
+import com.omgodse.notally.miscellaneous.goldInk
+import com.omgodse.notally.miscellaneous.ink
+import com.omgodse.notally.miscellaneous.themeColor
+import com.omgodse.notally.preferences.View as ViewPref
 import com.omgodse.notally.recyclerview.ItemListener
 import com.omgodse.notally.recyclerview.adapter.ColorAdapter
 import com.omgodse.notally.room.BaseNote
 import com.omgodse.notally.room.Color
 import com.omgodse.notally.room.Folder
 import com.omgodse.notally.room.Type
+import com.omgodse.notally.view.KeyboardFollower
+import com.omgodse.notally.view.NoteTransition
+import com.omgodse.notally.view.Springs
 import com.omgodse.notally.viewmodels.BaseNoteModel
-import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-class MainActivity : NotasBaseActivity() {
+class MainActivity : NotasBaseActivity(), NoteTransition.Source {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var navController: NavController
-    private lateinit var configuration: AppBarConfiguration
 
     private val model: BaseNoteModel by viewModels()
     private var selectedProtectedNotebook = false
-    private var pendingWallpaperFolderId: Long? = null
-    private val wallpaperPicker =
-        registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
-            val folderId = pendingWallpaperFolderId
-            pendingWallpaperFolderId = null
-            if (folderId != null && uri != null) saveNotebookWallpaper(folderId, uri)
-        }
+    lateinit var folders: FolderManager
+        private set
+    private var screen: Screen? = null
+    private var bottomInset = 0
 
-    override fun onBackPressed() {
-        if (model.actionMode.enabled.value) {
-            model.actionMode.close(true)
-        } else if (navController.currentDestination?.id == R.id.Notes &&
-            model.selectedNotebookId.value != -1L) {
-            selectNotebook(-1L, getString(R.string.notebook_all), false)
-        } else super.onBackPressed()
+    /** Atrás dentro de Inicio: salir de la selección o de la carpeta abierta. */
+    private val innerBack = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            if (model.actionMode.enabled.value) model.actionMode.close(true)
+            else selectNotebook(-1L, null, false)
+        }
+    }
+
+    /** Solo se intercepta cuando hay algo que cerrar; si no, Android anima la salida. */
+    private fun updateInnerBack() {
+        innerBack.isEnabled = model.actionMode.enabled.value ||
+            (navController.currentDestination?.id == R.id.Notes && model.selectedNotebookId.value != -1L)
     }
 
     override fun onStop() {
         // No conservar acceso a carpetas protegidas después de salir de Inicio.
         if (selectedProtectedNotebook) {
-            selectNotebook(-1L, getString(R.string.notebook_all), false)
+            selectNotebook(-1L, null, false)
         }
         super.onStop()
     }
 
-    override fun onSupportNavigateUp(): Boolean {
-        return navController.navigateUp(configuration)
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        folders = FolderManager(this, model)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        setSupportActionBar(binding.Toolbar)
-        setupBottomPill()
-        setupActionMode()
+        setupInsets()
         setupNavigation()
+        setupBottomBar()
+        setupActionMode()
         setupSearch()
         setupSyncStatus()
-        binding.OpenFolders.setOnClickListener { showNotebookFolders() }
-        binding.CreateFolder.setOnClickListener { createNotebookDialog() }
-        intent.getLongExtra(EXTRA_LINKED_FOLDER, -1L)
+        onBackPressedDispatcher.addCallback(this, innerBack)
+        model.actionMode.enabled.observe(this) { updateInnerBack() }
+        model.selectedNotebookId.observe(this) { updateInnerBack() }
+        navController.addOnDestinationChangedListener { _, _, _ -> updateInnerBack() }
+        if (savedInstanceState == null) intent.getLongExtra(EXTRA_LINKED_FOLDER, -1L)
             .takeIf { it > 0L }?.let(::openLinkedFolder)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NoteTransition.attach(this)
+        NoteTransition.showSource()
+        onEditorProgress(0f)
+    }
+
+    override fun onDestroy() {
+        NoteTransition.detach(this)
+        super.onDestroy()
+    }
+
+    // --- Transición con el editor
+
+    override fun noteView(id: Long): View? = (activeScreen() as? NotallyFragment)?.noteView(id)
+
+    override fun createButton(list: Boolean): View? =
+        (if (list) binding.MakeList else binding.TakeNote).takeIf { it.isShown }
+
+    /** Inicio se aleja un poco mientras la nota se abre. */
+    override fun onEditorProgress(progress: Float) {
+        val scale = 1f - 0.05f * progress.coerceIn(0f, 1f)
+        binding.root.scaleX = scale
+        binding.root.scaleY = scale
+    }
+
+    /** El editor dibuja su propia apertura: la del sistema se anula. */
+    fun openEditor(intent: Intent) {
+        startActivity(intent.putExtra(NoteTransition.EXTRA, true))
+        overridePendingTransition(0, 0)
     }
 
     /** Solo se navega a una carpeta protegida tras verificar su contraseña. */
@@ -134,36 +168,64 @@ class MainActivity : NotasBaseActivity() {
                     Toast.LENGTH_LONG).show()
                 return@launch
             }
-            if (folder.passwordHash.isBlank()) {
-                selectNotebook(folder.id, folder.name, false)
-            } else requestNotebookPassword(folder) {
-                selectNotebook(folder.id, folder.name, true)
-            }
+            folders.open(folder)
         }
     }
 
     private fun setupSyncStatus() {
         fun refresh() {
-            val complete = model.allNotes.value?.let { RoseDriveState.allSynced(this, it) } ?: false
-            binding.SyncStatus.setImageResource(if (complete) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
-            binding.SyncStatus.imageTintList = ColorStateList.valueOf(
-                if (complete) 0xFFF1C45B.toInt() else 0xFF98989D.toInt())
-            binding.SyncStatus.contentDescription =
-                getString(if (complete) R.string.sync_up_to_date else R.string.sync_pending)
+            if (navController.currentDestination?.id != R.id.Notes) return
+            refreshSyncIcon()
         }
         model.allNotes.observe(this) { refresh() }
         RoseDriveState.revision.observe(this) { refresh() }
-        binding.SyncStatus.setOnClickListener {
-            if (BackupScheduler.force(application)) {
-                Toast.makeText(this, R.string.sync_queued, Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(this, R.string.sync_not_configured, Toast.LENGTH_LONG).show()
-                if (navController.currentDestination?.id != R.id.Settings) {
-                    navController.navigate(R.id.Settings)
-                }
-            }
-        }
+        binding.SyncStatus.setOnClickListener { requestManualBackup() }
         refresh()
+    }
+
+    private var syncIconJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * El cálculo compara huellas de todas las notas y consulta carpetas: se hace
+     * fuera del hilo principal y solo se pinta el resultado más reciente.
+     */
+    private fun refreshSyncIcon() {
+        syncIconJob?.cancel()
+        val notes = model.allNotes.value ?: return
+        syncIconJob = lifecycleScope.launch {
+            val (complete, photosPending) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                RoseDriveState.allSynced(this@MainActivity, notes) to
+                    RoseDriveState.photosPending(this@MainActivity, notes)
+            }
+            // El cálculo pudo terminar tras cambiar de pantalla: ese botón ya es otro.
+            if (navController.currentDestination?.id != R.id.Notes) return@launch
+            binding.SyncStatus.setImageResource(
+                if (complete) R.drawable.refresh_cw else R.drawable.refresh_cw_off)
+            binding.SyncStatus.imageTintList = ColorStateList.valueOf(
+                when {
+                    !complete -> androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.NotasMuted)
+                    photosPending -> androidx.core.graphics.ColorUtils.setAlphaComponent(goldInk, 0x99) // texto al día, fotos pendientes
+                    else -> androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.NotasGoldInk)
+                })
+            binding.SyncStatus.contentDescription = getString(when {
+                !complete -> R.string.sync_pending
+                photosPending -> R.string.google_drive_photos_pending
+                else -> R.string.sync_up_to_date
+            })
+        }
+    }
+
+    private fun activeScreen(): androidx.fragment.app.Fragment? =
+        (supportFragmentManager.findFragmentById(R.id.NavHostFragment) as? NavHostFragment)
+            ?.childFragmentManager?.primaryNavigationFragment
+
+    private fun requestManualBackup() {
+        if (BackupScheduler.force(application)) {
+            Toast.makeText(this, R.string.sync_queued, Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, R.string.sync_not_configured, Toast.LENGTH_LONG).show()
+            go(R.id.Drive)
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -176,413 +238,101 @@ class MainActivity : NotasBaseActivity() {
     }
 
 
-    private fun setupBottomPill() {
-        binding.TakeNote.setOnClickListener {
-            startActivity(Intent(this, TakeNote::class.java).apply {
-                putExtra(Constants.SelectedNotebookId,
-                    model.selectedNotebookId.value?.takeIf { id -> id > 0 } ?: 0L)
-            })
-        }
-        binding.MakeList.setOnClickListener {
-            startActivity(Intent(this, MakeList::class.java).apply {
-                putExtra(Constants.SelectedNotebookId,
-                    model.selectedNotebookId.value?.takeIf { id -> id > 0 } ?: 0L)
-            })
-        }
-        binding.BottomSearch.setOnClickListener {
-            if (navController.currentDestination?.id == R.id.Notes) {
-                navController.navigate(R.id.NotesToSearch)
-            }
-        }
-        listOf(binding.BottomSearch, binding.TakeNote, binding.MakeList)
-            .forEach(::installPillPressAnimation)
-    }
-
-    private fun installPillPressAnimation(button: View) {
-        button.setOnTouchListener { target, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    target.animate().scaleX(0.97f).scaleY(0.97f).setDuration(105L).start()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    target.animate().scaleX(1f).scaleY(1f).setDuration(165L).start()
-                    if (event.actionMasked == MotionEvent.ACTION_UP) {
-                        target.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    }
-                }
-            }
-            false // No gesto oculto; pulsación prolongada crea nada.
-        }
-    }
-
-    private fun selectNotebook(id: Long, title: String, isProtected: Boolean) {
-        model.setActiveNotebook(id)
-        selectedProtectedNotebook = isProtected
-        if (navController.currentDestination?.id != R.id.Notes) {
-            navController.navigate(R.id.Notes)
-        }
-        binding.SectionTitle.text = if (id == -1L) {
-            getString(R.string.internal_app_name)
-        } else title
-        binding.FoldersLabel.text = if (id == -1L) getString(R.string.notebook_folders) else title
-    }
-
-    /** Selector Apple Notes con carpetas protegidas y acceso principal sin carpetas. */
-    private fun showNotebookFolders() {
-        lifecycleScope.launch {
-            val folders = model.getNotebookFolders()
-            if (isFinishing || isDestroyed) return@launch
-            val dialog = BottomSheetDialog(this@MainActivity)
-            val dp = resources.displayMetrics.density
-            fun px(v: Int) = (dp * v).toInt()
-            val container = LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(px(20), px(22), px(20), px(32))
-                background = GradientDrawable().apply {
-                    setColor(com.google.android.material.color.MaterialColors.getColor(
-                        this@MainActivity, com.google.android.material.R.attr.colorSurface,
-                        0xFF242429.toInt()))
-                    cornerRadius = px(28).toFloat()
-                }
-            }
-            val heading = TextView(this@MainActivity).apply {
-                setText(R.string.notebook_folders)
-                textSize = 25f
-                setTextColor(com.google.android.material.color.MaterialColors.getColor(
-                    this@MainActivity, com.google.android.material.R.attr.colorOnSurface,
-                    0xFFFFFFFF.toInt()))
-                setPadding(px(10), 0, 0, px(18))
-            }
-            container.addView(heading)
-            fun row(name: String, detail: String, folder: NotebookFolder?, action: () -> Unit) {
-                val item = LinearLayout(this@MainActivity).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    orientation = LinearLayout.HORIZONTAL
-                    minimumHeight = px(62)
-                    setPadding(px(14), px(8), px(12), px(8))
-                    background = android.graphics.drawable.RippleDrawable(
-                        ColorStateList.valueOf(0x33F1C45B), null, null)
-                }
-                val folderIcon = ImageView(this@MainActivity).apply {
-                    setImageResource(R.drawable.notas_nav_folder)
-                    imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
-                }
-                item.addView(folderIcon, LinearLayout.LayoutParams(px(27), px(27)).apply {
-                    marginEnd = px(16)
-                })
-                val text = TextView(this@MainActivity).apply {
-                    text = name + if (detail.isNotBlank()) "  ·  $detail" else ""
-                    textSize = 16f
-                    setTextColor(com.google.android.material.color.MaterialColors.getColor(
-                        this@MainActivity, com.google.android.material.R.attr.colorOnSurface,
-                        0xFFFFFFFF.toInt()))
-                }
-                item.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-                if (folder?.passwordHash?.isNotEmpty() == true) {
-                    item.addView(ImageView(this@MainActivity).apply {
-                        setImageResource(R.drawable.notas_lock)
-                        imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
-                    }, LinearLayout.LayoutParams(px(17), px(17)).apply { marginEnd = px(12) })
-                }
-                if (folder != null) {
-                    val options = ImageView(this@MainActivity).apply {
-                        setImageResource(android.R.drawable.ic_menu_more)
-                        imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
-                        contentDescription = getString(R.string.notebook_options)
-                        setPadding(px(9), px(9), px(9), px(9))
-                        background = android.graphics.drawable.RippleDrawable(
-                            ColorStateList.valueOf(0x33F1C45B), null, null)
-                        setOnClickListener {
-                            dialog.dismiss()
-                            if (folder.passwordHash.isNotBlank()) {
-                                requestNotebookPassword(folder) { showNotebookOptions(folder) }
-                            } else showNotebookOptions(folder)
-                        }
-                    }
-                    item.addView(options, LinearLayout.LayoutParams(px(45), px(45)))
-                }
-                item.setOnClickListener { dialog.dismiss(); action() }
-                container.addView(item)
-            }
-            row(getString(R.string.notebook_all), "", null) {
-                selectNotebook(-1L, getString(R.string.notebook_all), false)
-            }
-            row(getString(R.string.notebook_unfiled), "", null) {
-                selectNotebook(0L, getString(R.string.notebook_unfiled), false)
-            }
-            folders.forEach { folder ->
-                row(folder.name, "", folder) {
-                    if (folder.passwordHash.isEmpty()) {
-                        selectNotebook(folder.id, folder.name, false)
-                    } else requestNotebookPassword(folder) {
-                        selectNotebook(folder.id, folder.name, true)
-                    }
-                }
-            }
-            dialog.setContentView(container)
-            dialog.setOnShowListener {
-                dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-                    ?.setBackgroundColor(AndroidColor.TRANSPARENT)
-            }
-            dialog.show()
-        }
-    }
-
-    private fun showNotebookOptions(folder: NotebookFolder) {
-        val items = mutableListOf(
-            getString(R.string.notebook_wallpaper) to "wallpaper")
-        if (folder.wallpaperName.isNotBlank()) {
-            items.add(getString(R.string.notebook_remove_wallpaper) to "remove_wallpaper")
-        }
-        items.add(getString(R.string.notebook_delete) to "delete")
-        MaterialAlertDialogBuilder(this)
-            .setTitle(folder.name)
-            .setItems(items.map { it.first }.toTypedArray()) { _, selected ->
-                when (items[selected].second) {
-                    "wallpaper" -> {
-                        pendingWallpaperFolderId = folder.id
-                        wallpaperPicker.launch("image/*")
-                    }
-                    "remove_wallpaper" -> lifecycleScope.launch {
-                        withContext(Dispatchers.IO) {
-                            com.omgodse.notally.room.NotallyDatabase.getDatabase(application)
-                                .getNotebookFolderDao().updateWallpaper(folder.id, "")
-                        }
-                        Toast.makeText(this@MainActivity,
-                            R.string.notebook_wallpaper_saved, Toast.LENGTH_SHORT).show()
-                    }
-                    "delete" -> confirmNotebookDeletion(folder)
-                }
-            }.show()
-    }
-
-    private fun confirmNotebookDeletion(folder: NotebookFolder) {
-        MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.notebook_delete)
-            .setMessage(getString(R.string.notebook_delete_confirmation, folder.name))
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.notebook_delete, null)
-            .create().apply {
-                setOnShowListener {
-                    getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                        getButton(android.content.DialogInterface.BUTTON_POSITIVE).isEnabled = false
-                        lifecycleScope.launch {
-                            try {
-                                val removed = model.deleteNotebookKeepingNotes(folder.id)
-                                if (removed) {
-                                    // Restablecer primero la carpeta activa: notas conservadas.
-                                    if (model.selectedNotebookId.value == folder.id) {
-                                        selectNotebook(-1L, getString(R.string.notebook_all), false)
-                                    }
-                                    dismiss()
-                                    Toast.makeText(this@MainActivity,
-                                        R.string.notebook_deleted, Toast.LENGTH_SHORT).show()
-                                } else {
-                                    dismiss()
-                                    Toast.makeText(this@MainActivity,
-                                        R.string.notebook_not_found, Toast.LENGTH_SHORT).show()
-                                }
-                            } catch (error: Exception) {
-                                android.util.Log.e("NotasFolders", "Unable to remove folder", error)
-                                getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-                                    .isEnabled = true
-                                Toast.makeText(this@MainActivity,
-                                    R.string.notebook_delete_error, Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                }
-                show()
-            }
-    }
-
-    private fun saveNotebookWallpaper(folderId: Long, uri: Uri) {
-        lifecycleScope.launch {
-            var filename: String? = null
-            try {
-                filename = withContext(Dispatchers.IO) {
-                    NoteWallpaperStore.import(application, uri)
-                }
-                val saved = requireNotNull(filename)
-                withContext(Dispatchers.IO) {
-                    com.omgodse.notally.room.NotallyDatabase.getDatabase(application)
-                        .getNotebookFolderDao().updateWallpaper(folderId, saved)
-                }
-                Toast.makeText(this@MainActivity, R.string.notebook_wallpaper_saved,
-                    Toast.LENGTH_SHORT).show()
-            } catch (error: Exception) {
-                android.util.Log.e("RoseWallpaper", "Folder wallpaper import failed", error)
-                filename?.let { File(application.filesDir, "SecureMedia/Wallpapers/$it").delete() }
-                Toast.makeText(this@MainActivity, R.string.wallpaper_invalid,
-                    Toast.LENGTH_LONG).show()
-            }
-        }
-    }
+    // --- Barras
 
     /**
-     * Diálogos de Notas con campos Material delineados. Se usa un contenedor
-     * con márgenes reales en dp y el tema actual (Claro/Oscuro/AMOLED).
+     * Inicio dibuja detrás de las barras del sistema: el contenido llega al borde inferior y
+     * solo la barra de búsqueda y el final de cada lista respetan la zona segura.
      */
-    private fun notebookField(hint: Int, password: Boolean = false):
-        Pair<TextInputLayout, TextInputEditText> {
-        val input = TextInputEditText(this).apply {
-            isSingleLine = true
-            inputType = if (password) {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            } else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            if (!password) filters = arrayOf(android.text.InputFilter.LengthFilter(80))
-            setTextColor(com.google.android.material.color.MaterialColors.getColor(
-                this@MainActivity, com.google.android.material.R.attr.colorOnSurface,
-                android.graphics.Color.WHITE))
+    private fun setupInsets() {
+        val bar = binding.BottomPill
+        val margin = dp(14)
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { root, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            root.setPadding(bars.left, bars.top, bars.right, 0)
+            bottomInset = max(bars.bottom, keyboard)
+            bar.updateLayoutParams<ViewGroup.MarginLayoutParams> { bottomMargin = margin + bottomInset }
+            binding.Scrim.updateLayoutParams { height = dp(112) + bottomInset }
+            screen?.setBottomSpace(bottomSpace())
+            insets
         }
-        val layout = TextInputLayout(this).apply {
-            this.hint = getString(hint)
-            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            boxStrokeColor = 0xFFF1C45B.toInt()
-            setBoxCornerRadii(14f * resources.displayMetrics.density,
-                14f * resources.displayMetrics.density,
-                14f * resources.displayMetrics.density,
-                14f * resources.displayMetrics.density)
-            addView(input, LinearLayout.LayoutParams(-1, -2))
-        }
-        return layout to input
+        KeyboardFollower.install(binding.root, bar, binding.Scrim)
+        val background = themeColor(android.R.attr.colorBackground)
+        binding.Scrim.background = GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, intArrayOf(
+            background, ColorUtils.setAlphaComponent(background, 0xE6), ColorUtils.setAlphaComponent(background, 0)))
     }
 
-    private fun notebookDialogView(field: TextInputLayout): View {
-        val dp = resources.displayMetrics.density
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((22 * dp).toInt(), (12 * dp).toInt(),
-                (22 * dp).toInt(), (6 * dp).toInt())
-            addView(field, LinearLayout.LayoutParams(-1, -2))
-        }
+    private fun bottomSpace() = bottomInset + dp(if (binding.BottomPill.isVisible) 84 else 24)
+
+    /** La pantalla visible anuncia aquí su título; de ella dependen los botones de la barra. */
+    fun showScreen(new: Screen) {
+        if (!::binding.isInitialized) return
+        screen = new
+        binding.BarTitle.text = new.screenTitle(this)
+        new.setBottomSpace(bottomSpace())
     }
 
-    private fun createNotebookDialog() {
-        val (field, input) = notebookField(R.string.notebook_name)
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.notebook_new)
-            .setView(notebookDialogView(field))
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.continue_, null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                val name = input.text?.toString()?.trim().orEmpty()
-                if (name.isBlank()) {
-                    field.error = getString(R.string.notebook_name_required)
-                    return@setOnClickListener
-                }
-                dialog.dismiss()
-                MaterialAlertDialogBuilder(this)
-                    .setTitle(R.string.notebook_protect)
-                    .setMessage(R.string.notebook_password_optional)
-                    .setNegativeButton(R.string.notebook_without_password) { _, _ ->
-                        saveNotebook(name, null)
-                    }
-                    .setPositiveButton(R.string.notebook_protect) { _, _ ->
-                        val (passwordField, passwordInput) =
-                            notebookField(R.string.notebook_password, true)
-                        val passwordDialog = MaterialAlertDialogBuilder(this)
-                            .setTitle(R.string.notebook_protect)
-                            .setView(notebookDialogView(passwordField))
-                            .setNegativeButton(R.string.cancel, null)
-                            .setPositiveButton(R.string.save, null)
-                            .create()
-                        passwordDialog.setOnShowListener {
-                            passwordDialog.getButton(
-                                android.content.DialogInterface.BUTTON_POSITIVE
-                            ).setOnClickListener {
-                                val secret = passwordInput.text?.toString().orEmpty()
-                                if (secret.length < 12) {
-                                    passwordField.error = getString(R.string.notebook_password)
-                                } else {
-                                    passwordInput.text?.clear()
-                                    passwordDialog.dismiss()
-                                    saveNotebook(name, secret)
-                                }
-                            }
-                        }
-                        passwordDialog.show()
-                    }.show()
-            }
-        }
-        dialog.show()
+    /** El título grande se pliega: el de la barra aparece cuando aquel ya ha salido. */
+    fun onScreenScrolled(from: Screen, offset: Int) {
+        if (screen !== from || !::binding.isInitialized) return
+        val start = dp(26)
+        val progress = ((offset - start) / dp(16f)).coerceIn(0f, 1f)
+        binding.BarTitle.alpha = progress
+        binding.BarTitle.translationY = dp(6f) * (1f - progress)
+        binding.BarLine.alpha = progress
     }
 
-    private fun saveNotebook(name: String, password: String?) {
-        lifecycleScope.launch {
-            val hash = withContext(Dispatchers.Default) {
-                password?.toCharArray()?.let { chars ->
-                    try { NotebookPassword.hash(chars) } finally { chars.fill('\u0000') }
-                }.orEmpty()
-            }
-            val id = model.createNotebook(name, hash)
-            selectNotebook(id, name, hash.isNotEmpty())
-            Toast.makeText(this@MainActivity, R.string.notebook_created,
-                Toast.LENGTH_SHORT).show()
+    private fun setupBottomBar() {
+        binding.TakeNote.setOnClickListener { createNote(TakeNote::class.java) }
+        binding.MakeList.setOnClickListener { createNote(MakeList::class.java) }
+        binding.ToggleView.setOnClickListener {
+            val grid = model.preferences.view.value == ViewPref.grid
+            model.savePreference(ViewPref, if (grid) ViewPref.list else ViewPref.grid)
+            Springs.pop(binding.ToggleView)
         }
+        model.preferences.view.observe(this) { mode ->
+            val grid = mode == ViewPref.grid
+            binding.ToggleView.setImageResource(if (grid) R.drawable.solar_list else R.drawable.solar_grid)
+            binding.ToggleView.contentDescription =
+                getString(if (grid) R.string.notas_view_as_list else R.string.notas_view_as_cards)
+        }
+        binding.OpenSettings.setOnClickListener { go(R.id.Settings) }
+        binding.Back.setOnClickListener {
+            if (navController.currentDestination?.id == R.id.Notes) go(R.id.Folders)
+            else onBackPressedDispatcher.onBackPressed()
+        }
+        listOf(binding.TakeNote, binding.MakeList, binding.Back, binding.ToggleView,
+            binding.OpenSettings, binding.SyncStatus, binding.ContextAction).forEach { Springs.pressable(it) }
     }
 
-    private fun requestNotebookPassword(folder: NotebookFolder, onVerified: () -> Unit) {
-        val (field, input) = notebookField(R.string.notebook_password, true)
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(folder.name)
-            .setView(notebookDialogView(field))
-            .setNegativeButton(R.string.cancel, null)
-            .setPositiveButton(R.string.continue_, null).create()
-        dialog.setOnShowListener {
-            val positive = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-            positive.setOnClickListener {
-                val secret = input.text?.toString().orEmpty().toCharArray()
-                if (secret.isEmpty()) {
-                    field.error = getString(R.string.notebook_wrong_password)
-                    return@setOnClickListener
-                }
-                positive.isEnabled = false
-                lifecycleScope.launch {
-                    val valid = withContext(Dispatchers.Default) {
-                        try { NotebookPassword.verify(secret, folder.passwordHash) }
-                        finally { secret.fill('\u0000') }
-                    }
-                    positive.isEnabled = true
-                    if (valid) {
-                        input.text?.clear()
-                        dialog.dismiss()
-                        onVerified()
-                    } else field.error = getString(R.string.notebook_wrong_password)
-                }
-            }
-        }
-        dialog.show()
+    private fun createNote(editor: Class<*>) = openEditor(Intent(this, editor).apply {
+        putExtra(Constants.SelectedNotebookId, model.selectedNotebookId.value?.takeIf { it > 0 } ?: 0L)
+    })
+
+    /** Aviso con «Deshacer» sobre la barra inferior. */
+    fun showUndo(message: Int, undo: () -> Unit) {
+        val bar = Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG)
+            .setAction(R.string.undo) { undo() }
+        if (binding.BottomPill.isVisible) bar.anchorView = binding.BottomPill
+        bar.show()
+    }
+
+    /** [name] es null para «Todas las notas». */
+    fun selectNotebook(id: Long, name: String?, isProtected: Boolean) {
+        model.selectedNotebookName = name
+        model.setActiveNotebook(id)
+        selectedProtectedNotebook = isProtected
+        if (navController.currentDestination?.id != R.id.Notes) navController.popBackStack(R.id.Notes, false)
     }
 
     private fun setupActionMode() {
         binding.ActionMode.setNavigationOnClickListener { model.actionMode.close(true) }
 
-        val transition = MaterialFade()
-        transition.secondaryAnimatorProvider = null
-
-        transition.excludeTarget(binding.NavHostFragment, true)
-        transition.excludeChildren(binding.NavHostFragment, true)
-        transition.excludeTarget(binding.BottomPill, true)
-        transition.excludeTarget(binding.NavigationView, true)
-
         model.actionMode.enabled.observe(this) { enabled ->
-            TransitionManager.beginDelayedTransition(binding.RelativeLayout, transition)
-            if (enabled) {
-                binding.Toolbar.visibility = View.GONE
-                binding.ActionMode.visibility = View.VISIBLE
-                binding.DrawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
-                binding.BottomPill.visibility = View.GONE
-                binding.FoldersBar.visibility = View.GONE
-            } else {
-                binding.Toolbar.visibility = View.VISIBLE
-                binding.ActionMode.visibility = View.GONE
-                binding.DrawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
-                binding.BottomPill.visibility = if (navController.currentDestination?.id == R.id.Notes) View.VISIBLE else View.GONE
-                binding.FoldersBar.visibility = if (navController.currentDestination?.id == R.id.Notes) View.VISIBLE else View.GONE
-            }
+            fade(binding.Toolbar, !enabled)
+            fade(binding.ActionMode, enabled)
+            updateBottomBar()
         }
 
         val menu = binding.ActionMode.menu
@@ -593,12 +343,18 @@ class MainActivity : NotasBaseActivity() {
         val export = createExportMenu(menu)
 
         val changeColor = menu.add(R.string.change_color, R.drawable.change_color) { changeColor() }
+        // Solo en el menu de 3 puntos de la seleccion multiple.
+        val moveSelected = menu.add(R.string.notebook_move, R.drawable.notas_nav_folder) {
+            moveSelectedToNotebook()
+        }.apply { setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER) }
         val copy = menu.add(R.string.make_a_copy, R.drawable.copy) { model.copyBaseNote() }
         val delete = menu.add(R.string.delete, R.drawable.delete) { model.moveBaseNotes(Folder.DELETED) }
         val archive = menu.add(R.string.archive, R.drawable.archive) { model.moveBaseNotes(Folder.ARCHIVED) }
         val restore = menu.add(R.string.restore, R.drawable.restore) { model.moveBaseNotes(Folder.NOTES) }
         val unarchive = menu.add(R.string.unarchive, R.drawable.unarchive) { model.moveBaseNotes(Folder.NOTES) }
         val deleteForever = menu.add(R.string.delete_forever, R.drawable.delete) { deleteForever() }
+        delete.icon?.mutate()?.setTint(this@MainActivity.dangerInk)
+        deleteForever.icon?.mutate()?.setTint(this@MainActivity.dangerInk)
 
         model.actionMode.count.observe(this) { count ->
             if (count == 0) {
@@ -623,6 +379,9 @@ class MainActivity : NotasBaseActivity() {
                 labels.setVisible(count == 1)
                 export.setVisible(count == 1)
                 changeColor.setVisible(true)
+                moveSelected.setVisible(model.actionMode.selectedNotes.values.all {
+                    it.folder == Folder.NOTES
+                })
                 copy.setVisible(true)
 
                 val folder = baseNote.folder
@@ -631,6 +390,47 @@ class MainActivity : NotasBaseActivity() {
                 restore.setVisible(folder == Folder.DELETED)
                 unarchive.setVisible(folder == Folder.ARCHIVED)
                 deleteForever.setVisible(folder == Folder.DELETED)
+            }
+        }
+    }
+
+    /** Tras verificar una carpeta protegida se actualizan solo los IDs seleccionados. */
+    private fun moveSelectedToNotebook() {
+        val ids = model.actionMode.selectedIds.toLongArray()
+        if (ids.isEmpty()) return
+        lifecycleScope.launch {
+            try {
+                val folders = model.getNotebookFolders()
+                if (isFinishing || isDestroyed) return@launch
+                val labels = listOf(getString(R.string.notebook_unfiled)) + folders.map { it.name }
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle(R.string.notebook_move)
+                    .setItems(labels.toTypedArray()) { _, index ->
+                        val destination = folders.getOrNull(index - 1)
+                        val move: () -> Unit = {
+                            lifecycleScope.launch {
+                                try {
+                                    val changed = model.moveSelectedToNotebook(
+                                        ids, destination?.id ?: 0L)
+                                    if (changed > 0) Toast.makeText(this@MainActivity,
+                                        R.string.notas_notes_moved, Toast.LENGTH_SHORT).show()
+                                } catch (error: Exception) {
+                                    android.util.Log.e("NotasFolders", "Bulk move failed", error)
+                                    Toast.makeText(this@MainActivity,
+                                        R.string.something_went_wrong, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                        if (destination?.passwordHash?.isNotBlank() == true) {
+                            com.omgodse.notally.security.FolderAccess.request(this@MainActivity, destination, onVerified = move)
+                        } else move()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            } catch (error: Exception) {
+                android.util.Log.e("NotasFolders", "Unable to list destination folders", error)
+                Toast.makeText(this@MainActivity,
+                    R.string.something_went_wrong, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -660,7 +460,7 @@ class MainActivity : NotasBaseActivity() {
         val baseNote = model.actionMode.getFirstNote()
         val body = when (baseNote.type) {
             Type.NOTE -> baseNote.body.applySpans(baseNote.spans)
-            Type.LIST -> Operations.getBody(baseNote.items)
+            Type.LIST -> Operations.getSharedBody(this, baseNote.items)
         }
         Operations.shareNote(this, baseNote.title, body)
     }
@@ -682,6 +482,10 @@ class MainActivity : NotasBaseActivity() {
 
         val dialogBinding = DialogColorBinding.inflate(layoutInflater)
         dialogBinding.RecyclerView.adapter = colorAdapter
+        dialogBinding.IntelligentOption.setOnClickListener {
+            dialog.dismiss()
+            model.colorBaseNote(Color.INTELLIGENT)
+        }
 
         dialog.setView(dialogBinding.root)
         dialog.show()
@@ -704,7 +508,7 @@ class MainActivity : NotasBaseActivity() {
                 displaySelectLabelsDialog(labels, baseNote)
             } else {
                 model.actionMode.close(true)
-                navigateWithAnimation(R.id.Labels)
+                go(R.id.Labels)
             }
         }
     }
@@ -808,156 +612,116 @@ class MainActivity : NotasBaseActivity() {
     }
 
 
+    // --- Navegación
+
     private fun setupNavigation() {
-        val navHostFragment = supportFragmentManager.findFragmentById(R.id.NavHostFragment) as NavHostFragment
-        navController = navHostFragment.navController
-        val topLevelDestinations = setOf(R.id.Notes, R.id.Labels, R.id.Deleted, R.id.Archived, R.id.Settings)
-        configuration = AppBarConfiguration(topLevelDestinations, binding.DrawerLayout)
-        setupActionBarWithNavController(navController, configuration)
-        binding.DrawerLayout.setDrawerLockMode(DrawerLayout.LOCK_MODE_LOCKED_CLOSED)
-        binding.Toolbar.navigationIcon = null
-        binding.Toolbar.title = ""
-        binding.Toolbar.setNavigationOnClickListener { onSupportNavigateUp() }
-        binding.OpenSections.setOnClickListener {
-            val top = setOf(R.id.Notes, R.id.Labels, R.id.Deleted, R.id.Archived, R.id.Settings)
-            if (navController.currentDestination?.id in top) showNavigationSheet()
-        }
+        navController = (supportFragmentManager.findFragmentById(R.id.NavHostFragment) as NavHostFragment).navController
+        navController.addOnDestinationChangedListener { _, destination, _ -> onDestination(destination.id) }
+    }
 
-        var fragmentIdToLoad: Int? = null
-        binding.NavigationView.onItemClickListener = { id ->
-            fragmentIdToLoad = id
-            binding.DrawerLayout.closeDrawer(GravityCompat.START)
-        }
-
-        binding.DrawerLayout.addDrawerListener(object : DrawerLayout.SimpleDrawerListener() {
-
-            override fun onDrawerClosed(drawerView: View) {
-                if (fragmentIdToLoad != null && navController.currentDestination?.id != fragmentIdToLoad) {
-                    navigateWithAnimation(requireNotNull(fragmentIdToLoad))
-                }
+    /** Las pantallas entran desde la derecha; Carpetas, que contiene a Inicio, desde la izquierda. */
+    fun go(id: Int, arguments: Bundle? = null) {
+        if (navController.currentDestination?.id == id) return
+        navController.navigate(id, arguments, navOptions {
+            launchSingleTop = true
+            if (Springs.enabled(this@MainActivity)) anim {
+                val fromLeft = id == R.id.Folders
+                enter = if (fromLeft) R.anim.screen_in_left else R.anim.screen_in_right
+                exit = if (fromLeft) R.anim.screen_out_right else R.anim.screen_out_left
+                popEnter = if (fromLeft) R.anim.screen_back_right else R.anim.screen_back_left
+                popExit = if (fromLeft) R.anim.screen_gone_left else R.anim.screen_gone_right
             }
         })
-
-        navController.addOnDestinationChangedListener { _, destination, _ ->
-            fragmentIdToLoad = destination.id
-            binding.NavigationView.setCheckedItem(destination.id)
-            handleDestinationChange(destination)
-        }
     }
 
-    private fun handleDestinationChange(destination: NavDestination) {
-        val top = destination.id in setOf(R.id.Notes, R.id.Labels, R.id.Deleted, R.id.Archived, R.id.Settings)
-        binding.Toolbar.navigationIcon = if (top) null else androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.previous)
-        binding.Toolbar.title = ""
-        binding.SectionTitle.text = if (destination.id == R.id.Notes) getString(R.string.internal_app_name) else (destination.label ?: getString(R.string.notes))
-        binding.SectionTitle.visibility = if (destination.id == R.id.Search) View.GONE else View.VISIBLE
-        binding.OpenSections.visibility = if (destination.id == R.id.Search) View.GONE else View.VISIBLE
-        binding.SyncStatus.visibility = if (destination.id == R.id.Notes) View.VISIBLE else View.GONE
-        binding.BottomPill.visibility =
-            if (destination.id == R.id.Notes && !model.actionMode.isEnabled()) View.VISIBLE else View.GONE
-        binding.FoldersBar.visibility =
-            if (destination.id == R.id.Notes && !model.actionMode.isEnabled()) View.VISIBLE else View.GONE
+    private fun onDestination(id: Int) {
+        val home = id == R.id.Notes
+        val search = id == R.id.Search
+        binding.Back.setImageResource(if (home) R.drawable.notas_nav_folder else R.drawable.previous)
+        binding.Back.contentDescription =
+            getString(if (home) R.string.notebook_folders else R.string.notas_go_back)
+        binding.SyncStatus.isVisible = home
+        binding.ToggleView.isVisible = id in setOf(
+            R.id.Notes, R.id.Search, R.id.Archived, R.id.Deleted, R.id.DisplayLabel)
+        binding.OpenSettings.isVisible = home || id == R.id.Folders
+        setupContextAction(id)
+        if (home) refreshSyncIcon()
 
-        val inputManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-        if (destination.id == R.id.Search) {
-            binding.EnterSearchKeyword.visibility = View.VISIBLE
+        updateBottomBar()
+        // Antes de Android 9 el sistema enfoca solo el primer campo que encuentra: fuera de
+        // Buscar no puede recibir el foco, o Inicio saltaría a la búsqueda por su cuenta.
+        binding.EnterSearchKeyword.isFocusableInTouchMode = search
+        val keyboard = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        if (search) {
             binding.EnterSearchKeyword.requestFocus()
-            inputManager.showSoftInput(binding.EnterSearchKeyword, InputMethodManager.SHOW_IMPLICIT)
+            keyboard.showSoftInput(binding.EnterSearchKeyword, InputMethodManager.SHOW_IMPLICIT)
         } else {
-            binding.EnterSearchKeyword.visibility = View.GONE
-            inputManager.hideSoftInputFromWindow(binding.EnterSearchKeyword.windowToken, 0)
+            binding.EnterSearchKeyword.text = null
+            binding.EnterSearchKeyword.clearFocus()
+            keyboard.hideSoftInputFromWindow(binding.EnterSearchKeyword.windowToken, 0)
         }
     }
 
-    private fun showNavigationSheet() {
-        val dialog = BottomSheetDialog(this)
-        val dark = com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface, 0xFF1C1C1E.toInt())
-        val surface = com.google.android.material.color.MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurface, 0xFFF5F5F7.toInt())
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(30))
-            background = GradientDrawable().apply {
-                setColor(surface)
-                cornerRadii = floatArrayOf(dp(28).toFloat(),dp(28).toFloat(),dp(28).toFloat(),dp(28).toFloat(),0f,0f,0f,0f)
-            }
+    /** Acción propia de la pantalla: añadir etiqueta o vaciar Eliminados. */
+    private fun setupContextAction(id: Int) {
+        val button = binding.ContextAction
+        button.isVisible = id == R.id.Labels || id == R.id.Deleted
+        if (id == R.id.Labels) {
+            button.setImageResource(R.drawable.add)
+            button.imageTintList = ColorStateList.valueOf(ink)
+            button.contentDescription = getString(R.string.add_label)
+            button.setOnClickListener { (activeScreen() as? Labels)?.displayAddLabelDialog() }
+        } else if (id == R.id.Deleted) {
+            button.setImageResource(R.drawable.delete_all)
+            button.imageTintList = ColorStateList.valueOf(dangerInk)
+            button.contentDescription = getString(R.string.delete_all)
+            button.setOnClickListener { (activeScreen() as? Deleted)?.deleteAllNotes() }
         }
-        val header = TextView(this).apply {
-            text = getString(R.string.notes)
-            setTextColor(dark)
-            textSize = 23f
-            typeface = androidx.core.content.res.ResourcesCompat.getFont(this@MainActivity, R.font.notas_sans)
-            setPadding(dp(9),0,0,dp(16))
-        }
-        container.addView(header)
-        val items = listOf(
-            Triple(R.string.notes,R.drawable.home,R.id.Notes),
-            Triple(R.string.labels,R.drawable.label,R.id.Labels),
-            Triple(R.string.archived,R.drawable.archive,R.id.Archived),
-            Triple(R.string.deleted,R.drawable.delete,R.id.Deleted),
-            Triple(R.string.settings,R.drawable.settings,R.id.Settings)
-        )
-        for ((textRes, drawableRes, destinationId) in items) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                minimumHeight = dp(56)
-                background = android.graphics.drawable.RippleDrawable(
-                    ColorStateList.valueOf(0x30F1C45B), null, null
-                )
-            }
-            val icon = ImageView(this).apply {
-                setImageResource(drawableRes)
-                imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
-            }
-            row.addView(icon, LinearLayout.LayoutParams(dp(23),dp(23)).apply {
-                marginStart = dp(12); marginEnd = dp(17)
-            })
-            val label = TextView(this).apply {
-                setText(textRes)
-                setTextColor(dark)
-                textSize = 16f
-                typeface = androidx.core.content.res.ResourcesCompat.getFont(this@MainActivity, R.font.notas_sans)
-            }
-            row.addView(label)
-            row.setOnClickListener {
-                dialog.dismiss()
-                if (navController.currentDestination?.id != destinationId) navigateWithAnimation(destinationId)
-            }
-            container.addView(row)
-        }
-        dialog.setContentView(container)
-        dialog.setOnShowListener {
-            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
-                backgroundTintList = null
-                background = android.graphics.drawable.ColorDrawable(AndroidColor.TRANSPARENT)
-                clipToOutline = false
-            }
-            dialog.window?.navigationBarColor = surface
-        }
-        dialog.show()
     }
 
-    private fun navigateWithAnimation(id: Int) {
-        val options = navOptions {
-            launchSingleTop = true
-            anim {
-                exit = androidx.navigation.ui.R.anim.nav_default_exit_anim
-                enter = androidx.navigation.ui.R.anim.nav_default_enter_anim
-                popExit = androidx.navigation.ui.R.anim.nav_default_pop_exit_anim
-                popEnter = androidx.navigation.ui.R.anim.nav_default_pop_enter_anim
-            }
-            popUpTo(navController.graph.startDestination) { inclusive = false }
-        }
-        navController.navigate(id, null, options)
+    private fun updateBottomBar() {
+        val id = navController.currentDestination?.id
+        val visible = (id == R.id.Notes || id == R.id.Search) && !model.actionMode.isEnabled()
+        if (binding.BottomPill.isVisible && Springs.enabled(this)) TransitionManager.beginDelayedTransition(
+            binding.BottomPill, AutoTransition().setOrdering(TransitionSet.ORDERING_TOGETHER).setDuration(220L))
+        // Al buscar, el campo ocupa todo el ancho.
+        binding.MakeList.isVisible = id != R.id.Search
+        binding.TakeNote.isVisible = id != R.id.Search
+        fade(binding.BottomPill, visible)
+        fade(binding.Scrim, visible)
+        screen?.setBottomSpace(bottomSpace())
+    }
+
+    private fun fade(view: View, visible: Boolean) {
+        view.animate().cancel()
+        view.alpha = 1f
+        if (view.isVisible == visible) return
+        view.isVisible = visible
+        if (!visible || !Springs.enabled(this)) return
+        view.alpha = 0f
+        view.animate().alpha(1f).setDuration(180L).start()
     }
 
 
     private fun setupSearch() {
         binding.EnterSearchKeyword.setText(model.searchQuery.value.first)
         binding.EnterSearchKeyword.doAfterTextChanged { text ->
+            binding.ClearSearch.isVisible = !text.isNullOrEmpty()
             model.updateSearchKeyword(requireNotNull(text).trim().toString())
+        }
+        binding.ClearSearch.isVisible = !binding.EnterSearchKeyword.text.isNullOrEmpty()
+        binding.ClearSearch.setOnClickListener { binding.EnterSearchKeyword.text = null }
+        binding.BottomSearch.setOnClickListener { go(R.id.Search) }
+        binding.EnterSearchKeyword.setOnClickListener {
+            if (navController.currentDestination?.id == R.id.Notes) go(R.id.Search)
+        }
+        binding.EnterSearchKeyword.setOnFocusChangeListener { _, focused ->
+            if (focused && navController.currentDestination?.id == R.id.Notes) go(R.id.Search)
+        }
+        binding.EnterSearchKeyword.setOnEditorActionListener { field, _, _ ->
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager)
+                .hideSoftInputFromWindow(field.windowToken, 0)
+            true
         }
     }
 

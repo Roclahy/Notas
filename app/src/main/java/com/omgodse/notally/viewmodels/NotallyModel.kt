@@ -1,5 +1,6 @@
 package com.omgodse.notally.viewmodels
 
+import com.omgodse.notally.room.dao.newUuid
 import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
@@ -22,14 +23,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.viewModelScope
 import com.omgodse.notally.AttachmentDeleteService
-import com.omgodse.notally.Cache
 import com.omgodse.notally.MarkerSpan
+import com.omgodse.notally.view.InlineImageRefSpan
+import com.omgodse.notally.view.InlineNoteImageSpan
+import android.text.style.BackgroundColorSpan
 import com.omgodse.notally.Progress
 import com.omgodse.notally.R
 import com.omgodse.notally.ReminderReceiver
 import com.omgodse.notally.image.Event
 import com.omgodse.notally.image.ImageError
 import com.omgodse.notally.miscellaneous.IO
+import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.security.SecureMedia
 import com.omgodse.notally.miscellaneous.Operations
 import com.omgodse.notally.miscellaneous.applySpans
@@ -48,6 +52,8 @@ import com.omgodse.notally.room.Type
 import com.omgodse.notally.widget.WidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
@@ -62,10 +68,13 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
 
     var isNewNote = true
     var isFirstInstance = true
+    private val saveMutex = Mutex()
 
     var type = Type.NOTE
 
     var id = 0L
+    /** Identidad estable: permite recuperar una nota nueva si Android cierra la app. */
+    var uuid = newUuid()
     var folder = Folder.NOTES
     var notebookId = 0L
     var wallpaperName = ""
@@ -89,7 +98,7 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
     var imageRoot = IO.getExternalImagesDirectory(app)
     var audioRoot = IO.getExternalAudioDirectory(app)
 
-    val reminder = MutableLiveData<Reminder>(null)
+    val reminder = MutableLiveData<Reminder?>(null)
     private val manager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
     val searchBus = MutableLiveData<Event<Int>>()
@@ -267,7 +276,7 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
                 body.setSpan(marker, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 searchBus.value = Event(end)
             } else {
-                Toast.makeText(app, "No results found", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, R.string.notas_find_no_results, Toast.LENGTH_SHORT).show()
             }
             lastQuery = query
         }
@@ -289,7 +298,7 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
                 body.setSpan(marker, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 searchBus.value = Event(end)
             } else {
-                Toast.makeText(app, "No results found", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, R.string.notas_find_no_results, Toast.LENGTH_SHORT).show()
             }
             lastQuery = query
         }
@@ -302,9 +311,8 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
 
     fun deleteReminder() {
         viewModelScope.launch {
-            val copy = reminder.value
-            if (copy != null) {
-                ReminderReceiver.deleteReminders(app, manager, listOf(id))
+            if (reminder.value != null) {
+                if (id > 0L) ReminderReceiver.deleteReminders(app, manager, listOf(id))
                 reminder.value = null
                 updateReminder()
             }
@@ -313,9 +321,14 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
 
     fun setReminder(reminder: Reminder) {
         viewModelScope.launch {
-            ReminderReceiver.setReminder(app, manager, id, reminder.timestamp)
+            val alreadyPersisted = id > 0L
             this@NotallyModel.reminder.value = reminder
-            updateReminder()
+            val savedId = saveNote()
+            // saveNote schedules the reminder on the initial insert.
+            // Never schedule an orphan reminder against id 0.
+            if (alreadyPersisted && savedId > 0L) {
+                ReminderReceiver.setReminder(app, manager, savedId, reminder.timestamp)
+            }
         }
     }
 
@@ -324,11 +337,14 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
         if (id != 0L) {
             isNewNote = false
 
-            val cachedNote = Cache.list.find { baseNote -> baseNote.id == id }
-            val baseNote = cachedNote ?: withContext(Dispatchers.IO) { baseNoteDao.get(id) }
+            // Cache.list is only a navigation snapshot. Reusing it here can
+            // silently discard the latest saved URL spans when reopening a note.
+            val baseNote = withContext(Dispatchers.IO) { baseNoteDao.get(id) }
 
             if (baseNote != null) {
                 this.id = id
+                // Manda el tipo guardado: ningún editor debe convertir una lista en nota.
+                type = baseNote.type
                 folder = baseNote.folder
                 notebookId = baseNote.notebookId
                 wallpaperName = baseNote.wallpaperName
@@ -337,6 +353,7 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
                 title = baseNote.title
                 pinned.value = baseNote.pinned
                 timestamp = baseNote.timestamp
+                if (baseNote.uuid.isNotBlank()) uuid = baseNote.uuid
 
                 labels.value = ArrayList(baseNote.labels)
 
@@ -355,13 +372,17 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
         } else createBaseNote()
     }
 
-    private suspend fun createBaseNote() {
-        id = withContext(Dispatchers.IO) { baseNoteDao.insert(getBaseNote()) }
+    private fun createBaseNote() {
+        // New notes and tasks start in memory; there is no empty Room row.
+        id = 0L
+        isNewNote = true
     }
 
 
     suspend fun deleteBaseNote() {
-        withContext(Dispatchers.IO) { baseNoteDao.delete(id) }
+        // Un guardado en curso no debe volver a crear la nota recién borrada.
+        saveMutex.withLock { withContext(Dispatchers.IO) { baseNoteDao.delete(id) } }
+        if (PinSecurity.noteLocked(app, id)) PinSecurity.removeNotePin(app, id)
         WidgetProvider.sendBroadcast(app, id)
         val attachments = ArrayList(images.value + audios.value)
         if (attachments.isNotEmpty()) {
@@ -373,28 +394,96 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    suspend fun saveNote(): Long {
-        return withContext(Dispatchers.IO) { baseNoteDao.insert(getBaseNote()) }
+    /** A title, visible body text, a written checklist item or an attached
+     * photo, drawing or audio is content. An untouched empty checklist row,
+     * whitespace, colors, tags and reminders alone do not create a note. */
+    fun hasMeaningfulContent(): Boolean =
+        title.isNotBlank() ||
+            (type == Type.NOTE && body.toString().replace("\uFFFC", "").isNotBlank()) ||
+            (type == Type.LIST && items.any { it.body.isNotBlank() }) ||
+            images.value.isNotEmpty() ||
+            audios.value.isNotEmpty()
+
+    suspend fun saveNote(): Long = saveMutex.withLock {
+        if (!hasMeaningfulContent() && isNewNote) {
+            // Only discard a newly-created draft from this editor session.
+            // Previously existing notes are never deleted automatically.
+            if (id > 0L) {
+                val oldId = id
+                withContext(Dispatchers.IO) { baseNoteDao.delete(oldId) }
+                id = 0L
+                if (reminder.value != null) {
+                    ReminderReceiver.deleteReminders(app, manager, listOf(oldId))
+                }
+                WidgetProvider.sendBroadcast(app, oldId)
+            }
+            return@withLock 0L
+        }
+
+        val firstSave = id == 0L
+        // Capture the actual Editable and its link spans before DB insertion.
+        val snapshot = try {
+            withContext(Dispatchers.Main.immediate) { getBaseNote() }
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            throw error
+        }
+        val savedId = withContext(Dispatchers.IO) {
+            val stored = if (id > 0L) baseNoteDao.get(id) else null
+            when {
+                // Abrir y cerrar una nota no escribe nada ni despierta la copia de Drive.
+                stored != null && snapshot.sameAs(stored) -> stored.id
+                else -> {
+                    // Fijar, colorear o mover no cuenta como editar el contenido.
+                    val edited = stored == null || !snapshot.sameContent(stored)
+                    val savedAt = if (edited) System.currentTimeMillis() else stored!!.modifiedAt
+                    baseNoteDao.insert(snapshot.copy(modifiedAt = savedAt)).also { newId ->
+                        // Al pasar por la papelera se silencia o se recupera el aviso.
+                        if (stored != null && stored.folder != snapshot.folder)
+                            ReminderReceiver.sync(app, longArrayOf(newId))
+                    }
+                }
+            }
+        }
+        if (firstSave) {
+            id = savedId
+            reminder.value?.let {
+                ReminderReceiver.setReminder(app, manager, savedId, it.timestamp)
+            }
+        }
+        savedId
     }
 
     private suspend fun updateImages() {
-        withContext(Dispatchers.IO) { baseNoteDao.updateImages(id, images.value) }
+        // The first successful image import is meaningful content.
+        saveNote()
     }
 
     private suspend fun updateAudios() {
-        withContext(Dispatchers.IO) { baseNoteDao.updateAudios(id, audios.value) }
+        saveNote()
     }
 
     private suspend fun updateReminder() {
-        withContext(Dispatchers.IO) { baseNoteDao.updateReminder(id, reminder.value) }
+        if (id > 0L) {
+            withContext(Dispatchers.IO) { baseNoteDao.updateReminder(id, reminder.value) }
+        }
     }
 
-
     private fun getBaseNote(): BaseNote {
-        val spans = getFilteredSpans(body)
         val body = this.body.trimEnd().toString()
-        val items = this.items.filter { item -> item.body.isNotEmpty() }
-        return BaseNote(id, type, folder, color.value, title, pinned.value, timestamp, labels.value, body, spans, items, images.value, audios.value, reminder.value, notebookId, wallpaperName)
+        val spans = clampSpans(getFilteredSpans(this.body), body.length)
+        val items = this.items.filter { item -> item.body.isNotBlank() }
+        return BaseNote(id, type, folder, color.value, title, pinned.value, timestamp, labels.value, body, spans, items, images.value, audios.value, reminder.value, notebookId, wallpaperName, uuid)
+    }
+
+    /** El texto se recorta al guardar: ningún estilo puede quedar fuera de rango. */
+    private fun clampSpans(spans: ArrayList<SpanRepresentation>, length: Int): ArrayList<SpanRepresentation> {
+        val result = ArrayList<SpanRepresentation>(spans.size)
+        for (span in spans) {
+            if (span.start >= length) continue
+            result.add(if (span.end > length) span.copy(end = length) else span)
+        }
+        return result
     }
 
     private fun getFilteredSpans(spanned: Spanned): ArrayList<SpanRepresentation> {
@@ -417,6 +506,9 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
                     }
                     is TypefaceSpan -> representation.monospace = span.family == "monospace"
                     is StrikethroughSpan -> representation.strikethrough = true
+                    is BackgroundColorSpan -> representation.highlighted = true
+                    is InlineNoteImageSpan -> representation.imageName = span.imageName
+                    is InlineImageRefSpan -> representation.imageName = span.imageName
                 }
 
                 if (representation.isNotUseless()) {
@@ -428,33 +520,25 @@ class NotallyModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun getFilteredRepresentations(representations: ArrayList<SpanRepresentation>): ArrayList<SpanRepresentation> {
-        representations.forEachIndexed { index, representation ->
-            val match = representations.find { spanRepresentation ->
-                spanRepresentation.isEqualInSize(representation)
-            }
-            if (match != null && representations.indexOf(match) != index) {
-                if (match.bold) {
-                    representation.bold = true
-                }
-                if (match.link) {
-                    representation.link = true
-                    representation.url = match.url ?: representation.url
-                }
-                if (match.italic) {
-                    representation.italic = true
-                }
-                if (match.monospace) {
-                    representation.monospace = true
-                }
-                if (match.strikethrough) {
-                    representation.strikethrough = true
-                }
-                val copy = ArrayList(representations)
-                copy[index] = representation
-                copy.remove(match)
-                return getFilteredRepresentations(copy)
+        // Sin recursión, sin mutar claves de hash y sin perder el destino URL.
+        val merged = LinkedHashMap<Pair<Int, Int>, SpanRepresentation>()
+        for (rep in representations) {
+            val key = rep.start to rep.end
+            val current = merged[key]
+            if (current == null) {
+                merged[key] = rep.copy()
+            } else {
+                current.bold = current.bold || rep.bold
+                current.italic = current.italic || rep.italic
+                current.monospace = current.monospace || rep.monospace
+                current.strikethrough = current.strikethrough || rep.strikethrough
+                current.highlighted = current.highlighted || rep.highlighted
+                current.link = current.link || rep.link
+                if (!rep.url.isNullOrBlank()) current.url = rep.url
+                if (rep.imageName != null) current.imageName = rep.imageName
             }
         }
-        return representations
+        return ArrayList(merged.values)
     }
+
 }

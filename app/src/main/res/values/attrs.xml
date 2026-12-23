@@ -2,4 +2,9 @@
 <resources>
     <attr name="alternateFabTint" format="reference" />
     <attr name="alternateFabBackground" format="reference" />
+    <!-- Matices que cambian entre Claro, Oscuro y AMOLED. -->
+    <attr name="notasSurface2" format="color" />
+    <attr name="notasSeparator" format="color" />
+    <attr name="notasBar" format="color" />
+    <attr name="notasSheet" format="color" />
 </resources>

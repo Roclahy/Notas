@@ -1,37 +1,19 @@
 package com.omgodse.notally
 
 import android.content.Context
-import android.view.ViewGroup.LayoutParams
-import android.widget.LinearLayout
-import androidx.core.widget.NestedScrollView
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.omgodse.notally.databinding.MenuItemBinding
+import com.omgodse.notally.view.RowGroup.Companion.section
+import com.omgodse.notally.view.Sheet
 
-class MenuDialog(context: Context) : BottomSheetDialog(context) {
+/** Hoja con una lista corta de acciones. */
+class MenuDialog(context: Context) {
 
-    private val linearLayout: LinearLayout
-
-    init {
-        val params = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
-
-        linearLayout = LinearLayout(context)
-        linearLayout.layoutParams = params
-        linearLayout.orientation = LinearLayout.VERTICAL
-
-        val scrollView = NestedScrollView(context)
-        scrollView.layoutParams = params
-
-        scrollView.addView(linearLayout)
-        setContentView(scrollView)
-    }
+    private val sheet = Sheet(context)
+    private val group = sheet.content.section()
 
     fun add(title: Int, onClick: () -> Unit): MenuDialog {
-        val item = MenuItemBinding.inflate(layoutInflater, linearLayout, true).root
-        item.setText(title)
-        item.setOnClickListener {
-            dismiss()
-            onClick()
-        }
+        group.row(title, onClick = sheet.closing(onClick))
         return this
     }
+
+    fun show() = sheet.show()
 }

@@ -2,7 +2,6 @@ package com.omgodse.notally.preferences
 
 import android.content.Context
 import com.omgodse.notally.R
-import org.ocpsoft.prettytime.PrettyTime
 import java.text.DateFormat
 import java.util.Date
 
@@ -65,7 +64,7 @@ object DateFormat : ListInfo {
     override fun getEntries(context: Context): Array<String> {
         val none = context.getString(R.string.none)
         val date = Date(System.currentTimeMillis() - 86400000)
-        val relative = PrettyTime().format(date)
+        val relative = context.getString(R.string.section_yesterday)
         val absolute = DateFormat.getDateInstance(DateFormat.FULL).format(date)
         return arrayOf(none, relative, absolute)
     }
@@ -98,9 +97,9 @@ object TextSize : ListInfo {
 
     fun getEditTitleSize(textSize: String): Float {
         return when (textSize) {
-            small -> 18f
-            medium -> 20f
-            large -> 22f
+            small -> 22f
+            medium -> 25f
+            large -> 28f
             else -> throw IllegalArgumentException("Invalid : $textSize")
         }
     }

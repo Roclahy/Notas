@@ -20,6 +20,10 @@ class Preferences private constructor(app: Application) {
         val edit = preferences.edit().remove("liquidGlassEnabled")
         if (preferences.getString(Theme.key, Theme.defaultValue) == Theme.glass)
             edit.putString(Theme.key, Theme.dark)
+        // La lista agrupada pasa a ser la vista inicial, una sola vez: después se respeta la elegida.
+        if (!preferences.getBoolean(LIST_HOME, false)) {
+            edit.putBoolean(LIST_HOME, true).putString(View.key, View.list)
+        }
         edit.apply()
     }
 
@@ -33,19 +37,25 @@ class Preferences private constructor(app: Application) {
     var maxLines = getSeekbarPref(MaxLines)
     var maxTitle = getSeekbarPref(MaxTitle)
 
-    val autoBackup = BetterLiveData(getTextPref(AutoBackup))
 
     private fun getListPref(info: ListInfo) = requireNotNull(preferences.getString(info.key, info.defaultValue))
 
-    private fun getTextPref(info: TextInfo) = requireNotNull(preferences.getString(info.key, info.defaultValue))
 
     private fun getSeekbarPref(info: SeekbarInfo) = requireNotNull(preferences.getInt(info.key, info.defaultValue))
 
 
     fun getWidgetData(id: Int) = preferences.getLong("widget:$id", 0)
 
+    fun getWidgetTheme(id: Int): String =
+        preferences.getString("widget-theme:$id", "gold") ?: "gold"
+
+    fun setWidgetTheme(id: Int, theme: String) {
+        require(theme in setOf("gold", "light", "dark", "amoled"))
+        preferences.edit().putString("widget-theme:$id", theme).apply()
+    }
+
     fun deleteWidget(id: Int) {
-        editor.remove("widget:$id")
+        editor.remove("widget:$id").remove("widget-theme:$id")
         editor.commit()
     }
 
@@ -97,13 +107,6 @@ class Preferences private constructor(app: Application) {
         }
     }
 
-    fun savePreference(info: TextInfo, value: String) {
-        editor.putString(info.key, value)
-        editor.commit()
-        when (info) {
-            AutoBackup -> autoBackup.postValue(getTextPref(info))
-        }
-    }
 
 
     /** Actualiza los valores vivos después de restaurar preferencias autenticadas. */
@@ -129,6 +132,7 @@ class Preferences private constructor(app: Application) {
     }
 
     companion object {
+        private const val LIST_HOME = "notas_list_home_v1"
 
         @Volatile
         private var instance: Preferences? = null

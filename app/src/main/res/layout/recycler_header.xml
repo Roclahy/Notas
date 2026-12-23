@@ -2,8 +2,12 @@
 <TextView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:paddingStart="20dp"
-    android:paddingTop="14dp"
-    android:paddingEnd="20dp"
-    android:paddingBottom="10dp"
-    android:textAppearance="?attr/textAppearanceSubtitle2" />
+    android:fontFamily="@font/notas_sans"
+    android:includeFontPadding="false"
+    android:paddingStart="4dp"
+    android:paddingTop="22dp"
+    android:paddingEnd="4dp"
+    android:paddingBottom="9dp"
+    android:textColor="?attr/colorOnSurface"
+    android:textSize="17sp"
+    android:textStyle="bold" />

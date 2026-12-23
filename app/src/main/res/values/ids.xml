@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="notas_springs" type="id" />
+    <item name="notas_spring_ends" type="id" />
+    <item name="notas_row_title" type="id" />
+    <item name="notas_row_subtitle" type="id" />
+    <item name="notas_row_value" type="id" />
+    <item name="notas_image_job" type="id" />
+</resources>

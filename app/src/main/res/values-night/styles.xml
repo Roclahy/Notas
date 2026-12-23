@@ -5,10 +5,10 @@
         <item name="android:colorBackground">@color/NotasDarkBackground</item>
         <item name="android:windowBackground">@color/NotasDarkBackground</item>
         <item name="colorSurface">@color/NotasDarkSurface</item>
-        <item name="colorPrimary">@color/NotasGold</item>
-        <item name="colorOnPrimary">@color/Black</item>
-        <item name="alternateFabTint">@color/Black</item>
-        <item name="alternateFabBackground">@color/NotasGold</item>
+        <item name="notasSurface2">#34343A</item>
+        <item name="notasSeparator">#36363C</item>
+        <item name="notasBar">#F0303036</item>
+        <item name="notasSheet">#1B1B1F</item>
     </style>
 
 </resources>

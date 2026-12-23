@@ -13,6 +13,15 @@ class OverflowEditText(context: Context, attrs: AttributeSet) : AppCompatEditTex
 
     var isActionModeOn = false
 
+    /** Avisa al mover el cursor o la selección; la barra de formato refleja el estilo que hay ahí. */
+    var onSelection: (() -> Unit)? = null
+
+    override fun onSelectionChanged(start: Int, end: Int) {
+        super.onSelectionChanged(start, end)
+        // El constructor de TextView llama aquí antes de asignar los campos de esta clase.
+        @Suppress("UNNECESSARY_SAFE_CALL") onSelection?.invoke()
+    }
+
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         if (!isActionModeOn) {
             super.onWindowFocusChanged(hasWindowFocus)

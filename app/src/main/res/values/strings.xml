@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name" translatable="false">Notas</string>
+    <string name="app_name">Notes</string>
     <!-- Nombre de la aplicación: Notas, en el launcher y dentro de la app. -->
-    <string name="internal_app_name" translatable="false">Notas</string>
+    <string name="internal_app_name">Notes</string>
 
     <!-- Fragment Titles -->
     <string name="notes">Notes</string>
@@ -79,6 +79,7 @@
     <string name="saved_to_device">Saved to device</string>
     <string name="saved_to_notally">Saved to Notes</string>
     <string name="empty_note">Empty note</string>
+    <string name="notas_add_content_before_lock">Add text or an attachment before locking this note.</string>
     <string name="empty_list">Empty list</string>
     <string name="select_labels">Select labels</string>
 
@@ -139,6 +140,18 @@
 
     <string name="github" translatable="false">GitHub</string>
 
+    <string name="sticky_choose_note">Choose a note for your Stickie</string>
+    <string name="sticky_new_note">Quick access · New note</string>
+    <string name="sticky_locked">Protected note</string>
+    <string name="sticky_locked_hint">Open Notas to unlock</string>
+    <string name="sticky_widget_label">Notes · Sticky 2×2</string>
+    <string name="sticky_choose_style">Choose sticky note color</string>
+    <string name="sticky_gold">Gold</string>
+    <string name="sticky_light">Light</string>
+    <string name="sticky_dark">Black</string>
+    <string name="sticky_amoled">AMOLED</string>
+    <string name="sticky_hint">Tap to write a note</string>
+    <string name="quick_add_note">Add note</string>
     <!-- Widget -->
     <string name="single_note_or_list">Single note or list</string>
     <string name="select_note">Select note</string>
@@ -174,8 +187,8 @@
     <string name="save_recording">Save recording?</string>
     <string name="delete_audio_recording_forever">Delete audio recording forever?</string>
     <string name="tap_for_more_options">Tap for more options</string>
-    <string name="to_record_audio">To record audio, allow Notally access to your microphone. Tap Settings > Permissions and turn Microphone on</string>
-    <string name="please_grant_notally_audio">Please grant Notally the permission to record audio. Recordings never leave your device</string>
+    <string name="to_record_audio">To record audio, allow Notas access to your microphone. Tap Settings > Permissions and turn Microphone on</string>
+    <string name="please_grant_notally_audio">Please grant Notas the permission to record audio. Recordings never leave your device</string>
     <string name="insert_an_sd_card_audio">Insert an SD card to record audio</string>
     <string name="something_went_wrong_audio">Something went wrong. The audio recording may have been moved or deleted.\n\nError : (%1$d, %2$d)</string>
 
@@ -187,8 +200,8 @@
     <string name="monthly">Monthly</string>
     <string name="repeats_daily">%1$s, Repeats daily</string>
     <string name="repeats_monthly">%1$s, Repeats monthly</string>
-    <string name="please_grant_notally_notification">Please grant Notally the permission to send notifications</string>
-    <string name="please_grant_notally_alarm">Please grant Notally the permission to set alarms</string>
+    <string name="please_grant_notally_notification">Please grant Notas the permission to send notifications</string>
+    <string name="please_grant_notally_alarm">Please grant Notas the permission to set alarms</string>
     <string name="amoled">AMOLED (pure black)</string>
     <string name="creator_name" translatable="false">Rosanna Moreno</string>
     <string name="source_code">Source code</string>
@@ -203,6 +216,13 @@
     <string name="task_list">Task list</string>
     <plurals name="task_items_summary"><item quantity="one">%d task remaining</item><item quantity="other">%d tasks remaining</item></plurals>
     <string name="privacy">Privacy</string>
+    <string name="lock_delay_title">Lock when leaving the app</string>
+    <string name="lock_delay_setting">Lock after %1$s</string>
+    <string name="lock_delay_5">5 seconds</string>
+    <string name="lock_delay_10">10 seconds</string>
+    <string name="lock_delay_30">30 seconds</string>
+    <string name="lock_delay_60">1 minute</string>
+    <string name="lock_delay_300">5 minutes</string>
     <string name="enable_app_pin">Enable app PIN</string>
     <string name="disable_app_pin">Disable app PIN</string>
     <string name="create_pin">Create 4-digit PIN</string>
@@ -221,6 +241,14 @@
     <string name="white_ink">White</string>
     <string name="empty_drawing">Draw something before saving</string>
     <string name="drawing_save_error">Could not save drawing</string>
+    <string name="biometric_unlock">Unlock with biometrics</string>
+    <string name="enable_app_biometric">Enable biometric app unlock</string>
+    <string name="disable_app_biometric">Disable biometric app unlock</string>
+    <string name="enable_note_biometric">Allow biometrics for this note</string>
+    <string name="disable_note_biometric">Remove biometric access for this note</string>
+    <string name="enable_folder_biometric">Allow biometrics for this folder</string>
+    <string name="disable_folder_biometric">Remove biometric access for this folder</string>
+    <string name="use_pin">Use PIN or password</string>
     <string name="pin_access_notice">PIN restricts access in the app but does not encrypt notes or backups.</string>
     <string name="choose_color">Choose color</string>
     <string name="hue">Hue</string>
@@ -316,4 +344,109 @@
     <string name="notebook_delete_error">Could not delete the folder.</string>
     <string name="notebook_name_required">Enter a name for the folder.</string>
     <string name="notebook_password_optional">You can protect this folder with a password or continue without one.</string>
+    <plurals name="notas_word_count">
+        <item quantity="one">%d word</item>
+        <item quantity="other">%d words</item>
+    </plurals>
+    <string name="notas_highlight">Highlight gold</string>
+    <string name="notas_ignore_spelling">Ignore spelling</string>
+    <string name="notas_auto_images">Include photos and audio in automatic backups</string>
+    <string name="notas_backup_manual_images">Back up now (with photos and audio)</string>
+    <string name="notas_backup_manual_no_images">Back up now (text only)</string>
+    <string name="notas_backup_size">Last backup: %1$s</string>
+    <string name="notas_missing_inline_image">Image not included in this backup</string>
+    <string name="notas_show_statistics">Show statistics</string>
+    <string name="notas_hide_statistics">Hide statistics</string>
+    <plurals name="notas_tasks_total">
+        <item quantity="one">%d task</item>
+        <item quantity="other">%d tasks</item>
+    </plurals>
+    <plurals name="notas_tasks_completed">
+        <item quantity="one">%d completed</item>
+        <item quantity="other">%d completed</item>
+    </plurals>
+    <string name="notas_notes_moved">Notes moved to folder</string>
+    <string name="notas_color_intelligent">Intelligent · Photo’s dominant color</string>
+    <string name="diagnostic_header">Diagnostics</string>
+    <string name="crash_report_open">Error report</string>
+    <string name="crash_report_empty">No crashes or app freezes have been recorded. When a crash or possible ANR is detected, Notas-Reporte.txt will be created privately on this device.</string>
+    <string name="crash_report_share">Share Notas-Reporte.txt</string>
+    <string name="crash_report_clear">Delete report</string>
+    <string name="crash_report_clear_confirm">Delete the local error report? Your notes will remain unchanged.</string>
+    <string name="crash_report_share_failed">Could not share the error report.</string>
+    <string name="link_save_failed">Could not save the note link.</string>
+    <string name="notebook_rename">Rename folder</string>
+    <string name="notebook_renamed">Folder renamed</string>
+    <string name="notebook_name_exists">A folder already has this name.</string>
+    <string name="notebook_rename_error">Could not rename the folder.</string>
+    <string name="notas_wifi_only">Back up only over Wi-Fi</string>
+    <string name="google_drive_quota_full">Google Drive is full. Free up space to keep backing up.</string>
+    <string name="google_drive_photos_pending">Text backed up · photos and audio not included</string>
+    <string name="section_today">Today</string>
+    <string name="section_yesterday">Yesterday</string>
+    <string name="section_previous_7">Previous 7 days</string>
+    <string name="section_previous_30">Previous 30 days</string>
+    <string name="checklist_completed">Completed · %1$d</string>
+    <string name="moved_to_deleted">Note moved to Deleted</string>
+    <string name="notas_channel_reminders">Reminders</string>
+    <string name="notas_restored_copy_suffix">(restored copy)</string>
+    <string name="notas_find_no_results">No results found</string>
+    <string name="notas_image_file_name">Notes image</string>
+    <string name="notas_lockout_countdown">Too many attempts. Try again in %1$d s</string>
+    <string name="notas_import_summary">Restored: %1$d · Already here: %2$d · Kept both versions: %3$d</string>
+
+    <string name="notas_view_as_cards">View as cards</string>
+    <string name="notas_view_as_list">View as list</string>
+    <string name="notas_new_note">New note</string>
+    <string name="notas_no_text">No text</string>
+    <string name="notas_all_done">All done</string>
+    <string name="notas_more_items">+%1$d more</string>
+    <string name="notas_empty_home">No notes here yet</string>
+    <string name="notas_empty_archive">Nothing archived</string>
+    <string name="notas_empty_deleted">Nothing here</string>
+    <string name="notas_empty_search">Nothing matches your search. Only the title is searched in locked notes.</string>
+    <string name="notas_search_hint">Search titles, text and tasks</string>
+    <string name="notas_on_this_phone">On this phone</string>
+    <string name="notas_others">Other</string>
+    <string name="notas_pinned_done">Note pinned</string>
+    <string name="notas_unpinned_done">Note unpinned</string>
+    <string name="notas_selected">Selected</string>
+    <string name="notas_go_back">Back</string>
+    <plurals name="notas_note_count"><item quantity="one">%d note</item><item quantity="other">%d notes</item></plurals>
+
+    <string name="notas_drive">Google Drive</string>
+    <string name="notas_drive_off">Not connected</string>
+    <string name="notas_drive_on">Encrypted backup on</string>
+    <string name="notas_drive_error">Last backup failed</string>
+    <string name="notas_drive_ok">Everything synced</string>
+    <string name="notas_drive_text_ok">Text up to date</string>
+    <string name="notas_drive_no_connection">Waiting for a connection</string>
+    <string name="notas_drive_will_retry">The backup will be sent when the network is back.</string>
+    <string name="notas_drive_media_size">%1$s. Sent only when you want</string>
+    <string name="notas_drive_send">Send</string>
+    <string name="notas_drive_sending">Sending…</string>
+    <string name="notas_drive_sync_now">Sync now</string>
+    <string name="notas_drive_started">Backup started</string>
+    <string name="notas_drive_automatic">Automatic backup</string>
+    <string name="notas_drive_on_change">When a note changes</string>
+    <string name="notas_drive_on_change_hint">When off, daily and manual backups remain</string>
+    <string name="notas_drive_wifi_hint">Does not use mobile data</string>
+    <string name="notas_drive_images_hint">Uploads attachments too. May be slow on a poor connection</string>
+    <string name="notas_drive_copies">Saved backups</string>
+    <string name="notas_drive_disconnect_message">Backups already in Drive are kept. To turn it on again you will choose a recovery password.</string>
+    <string name="notas_drive_turn_off">Turn off</string>
+    <string name="notas_cards">Cards</string>
+    <string name="notas_local_copies">File backup</string>
+    <string name="notas_app_pin">App PIN</string>
+    <string name="notas_app_biometric">Fingerprint or face</string>
+    <string name="notas_creator">Created by</string>
+    <string name="notas_icons_credit">Icons: Solar by 480 Design (CC BY 4.0).</string>
+    <plurals name="notas_drive_media"><item quantity="one">%d photo or recording pending</item><item quantity="other">%d photos and recordings pending</item></plurals>
+
+    <string name="notas_bullets">Bullets</string>
+    <string name="notas_tile_move">Move</string>
+    <string name="notas_tile_lock">Lock</string>
+    <string name="notas_tile_unlock">Remove PIN</string>
+    <string name="notas_tile_remind">Remind</string>
+    <string name="notas_list_total">Total:</string>
 </resources>

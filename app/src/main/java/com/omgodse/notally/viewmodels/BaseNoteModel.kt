@@ -1,5 +1,6 @@
 package com.omgodse.notally.viewmodels
 
+import com.omgodse.notally.backup.RestorePlanner
 import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
@@ -15,7 +16,8 @@ import androidx.core.text.toHtml
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.LiveData
-import androidx.lifecycle.Transformations
+import androidx.lifecycle.map
+import androidx.lifecycle.switchMap
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.omgodse.notally.ActionMode
@@ -34,7 +36,6 @@ import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.backup.EncryptedBackups
 import com.omgodse.notally.miscellaneous.Operations
 import com.omgodse.notally.miscellaneous.applySpans
-import com.omgodse.notally.preferences.AutoBackup
 import com.omgodse.notally.preferences.BetterLiveData
 import com.omgodse.notally.preferences.ListInfo
 import com.omgodse.notally.preferences.Preferences
@@ -50,6 +51,7 @@ import com.omgodse.notally.room.Image
 import com.omgodse.notally.room.Item
 import com.omgodse.notally.room.Label
 import com.omgodse.notally.room.NotallyDatabase
+import com.omgodse.notally.room.NotebookRenameRules
 import com.omgodse.notally.room.Reminder
 import com.omgodse.notally.room.Type
 import com.omgodse.notally.room.livedata.Content
@@ -83,9 +85,10 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
     val labels = labelDao.getAll()
     val allNotes = baseNoteDao.getAll()
     val selectedNotebookId = MutableLiveData(-1L)
+    var selectedNotebookName: String? = null
     val notebookFolders = database.getNotebookFolderDao().getAll()
     val baseNotes = Content(
-        Transformations.switchMap(selectedNotebookId) { id ->
+        selectedNotebookId.switchMap { id ->
             baseNoteDao.getFromNotebook(Folder.NOTES, id)
         }, ::transform
     )
@@ -93,11 +96,14 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
     val archivedNotes = Content(baseNoteDao.getFrom(Folder.ARCHIVED), ::transform)
 
     val searchQuery = BetterLiveData(Pair(String(), Folder.NOTES))
-    val searchResults = Transformations.switchMap(searchQuery) { (keyword, folder) ->
+    val searchResults = searchQuery.switchMap { (keyword, folder) ->
         if (keyword.isEmpty()) {
-            MutableLiveData(emptyList())
+            MutableLiveData<List<com.omgodse.notally.room.Item>>(emptyList())
         } else {
-            Transformations.map(baseNoteDao.getBaseNotesByKeyword(keyword, folder), ::transform)
+            (baseNoteDao.getBaseNotesByKeyword(keyword, folder) { note ->
+                // El contenido de una nota con PIN no se puede adivinar buscando palabras.
+                PinSecurity.noteLocked(app, note.id)
+            }).map(::transform)
         }
     }
 
@@ -115,6 +121,13 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
 
     val actionMode = ActionMode()
 
+    /** Resultado de la última restauración, para contarlo con claridad en pantalla. */
+    data class ImportSummary(val restored: Int, val unchanged: Int, val conflicts: Int)
+    var lastImport: ImportSummary? = null
+        private set
+
+    private val cacheObserver = androidx.lifecycle.Observer<List<BaseNote>> { Cache.list = it }
+
     private val manager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
     init {
@@ -130,9 +143,16 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        allNotes.observeForever { list ->
-            Cache.list = list
-        }
+        allNotes.observeForever(cacheObserver)
+    }
+
+    override fun onCleared() {
+        allNotes.removeObserver(cacheObserver)
+        baseNotes.dispose()
+        deletedNotes.dispose()
+        archivedNotes.dispose()
+        labelCache.values.forEach(Content::dispose)
+        super.onCleared()
     }
 
     fun getNotesByLabel(label: String): Content {
@@ -143,9 +163,14 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
     }
 
 
+    private var searchJob: kotlinx.coroutines.Job? = null
+
+    /** Espera un instante mientras se escribe: buscar obliga a descifrar todas las notas. */
     fun updateSearchKeyword(keyword: String) {
-        val current = searchQuery.value.first
-        if (current != keyword) {
+        searchJob?.cancel()
+        if (searchQuery.value.first == keyword) return
+        searchJob = viewModelScope.launch {
+            if (keyword.isNotEmpty()) kotlinx.coroutines.delay(150L)
             searchQuery.value = Pair(keyword, searchQuery.value.second)
         }
     }
@@ -169,6 +194,30 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 )
             )
         }
+
+    enum class NotebookRenameResult { RENAMED, UNCHANGED, DUPLICATE, NOT_FOUND }
+
+    suspend fun renameNotebook(id: Long, requestedName: String): NotebookRenameResult =
+        withContext(Dispatchers.IO) {
+            val name = requireNotNull(NotebookRenameRules.normalized(requestedName)) {
+                "Invalid folder name"
+            }
+            require(id > 0L)
+            database.withTransaction {
+                val folders = database.getNotebookFolderDao()
+                val current = folders.get(id)
+                    ?: return@withTransaction NotebookRenameResult.NOT_FOUND
+                if (current.name == name) return@withTransaction NotebookRenameResult.UNCHANGED
+                // Names are stored encrypted, so compare decrypted names on-device.
+                // Case-only renames are allowed; other duplicate names are rejected.
+                if (NotebookRenameRules.isDuplicate(id, name, folders.listOnce())) {
+                    return@withTransaction NotebookRenameResult.DUPLICATE
+                }
+                if (folders.rename(id, name)) NotebookRenameResult.RENAMED
+                else NotebookRenameResult.NOT_FOUND
+            }
+        }
+
 
     /**
      * Conserva notas y adjuntos: solo quita su pertenencia a la carpeta.
@@ -196,37 +245,23 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
         database.getNotebookFolderDao().listOnce()
     }
 
+    suspend fun moveSelectedToNotebook(ids: LongArray, notebookId: Long): Int {
+        if (ids.isEmpty() || notebookId < 0L) return 0
+        // Revalidar el destino antes de modificar Room. Proteccion de acceso
+        // (PIN) ocurre en MainActivity antes de llegar a esta llamada.
+        val moved = withContext(Dispatchers.IO) {
+            if (notebookId > 0L && database.getNotebookFolderDao().get(notebookId) == null) {
+                0
+            } else baseNoteDao.moveToNotebook(ids, notebookId)
+        }
+        if (moved > 0) actionMode.close(true)
+        return moved
+    }
+
 
     fun savePreference(info: SeekbarInfo, value: Int) = executeAsync { preferences.savePreference(info, value) }
 
     fun savePreference(info: ListInfo, value: String) = executeAsync { preferences.savePreference(info, value) }
-
-
-    fun disableAutoBackup() {
-        releasePreviousBackupFolder()
-        executeAsync { preferences.savePreference(AutoBackup, AutoBackup.emptyPath) }
-    }
-
-    fun setAutoBackupPath(uri: Uri) {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        // Primero aseguramos el nuevo destino; no revocamos el anterior en caso de error.
-        app.contentResolver.takePersistableUriPermission(uri, flags)
-        releasePreviousBackupFolder(except = uri)
-        executeAsync { preferences.savePreference(AutoBackup, uri.toString()) }
-    }
-
-    private fun releasePreviousBackupFolder(except: Uri? = null) {
-        val old = preferences.autoBackup.value
-        if (old == AutoBackup.emptyPath) return
-        val priorUri = Uri.parse(old)
-        if (priorUri == except) return
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        try {
-            app.contentResolver.releasePersistableUriPermission(priorUri, flags)
-        } catch (_: SecurityException) {
-            // El proveedor pudo revocar el permiso externamente.
-        }
-    }
 
 
     // La exportación local histórica se eliminó. Los respaldos nuevos
@@ -281,11 +316,27 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 val baseNoteCursor = database.query("BaseNote", null, null, null, null, null, null)
 
                 val labels = convertCursorToList(labelCursor) { cursor -> convertCursorToLabel(cursor) }
-                val previousIds = ArrayList<Long>()
-                val baseNotes = convertCursorToList(baseNoteCursor) { cursor ->
-                    previousIds.add(cursor.getLong(cursor.getColumnIndexOrThrow("id")))
+                val backupIds = ArrayList<Long>()
+                val backupNotes = convertCursorToList(baseNoteCursor) { cursor ->
+                    backupIds.add(cursor.getLong(cursor.getColumnIndexOrThrow("id")))
                     convertCursorToBaseNote(cursor)
                 }
+                // Restaurar sobre un teléfono que ya tiene esas notas no debe duplicarlas
+                // ni descartar en silencio una versión distinta: se conservan las dos.
+                val zipNames = zipFile.entries().asSequence().map { it.name }.toHashSet()
+                val plan = RestorePlanner.plan(
+                    existing = baseNoteDao.getAllForSync(),
+                    backup = backupIds.zip(backupNotes),
+                    conflictSuffix = app.getString(R.string.notas_restored_copy_suffix),
+                    hasMedia = { note ->
+                        note.images.all { "Images/${it.name}" in zipNames } &&
+                            note.audios.all { "Audios/${it.name}" in zipNames }
+                    })
+                val skippedIds = plan.linkTargets
+                val previousIds = plan.toInsert.map { it.first }
+                val baseNotes = plan.toInsert.map { it.second }
+                lastImport = ImportSummary(baseNotes.size - plan.conflicts,
+                    plan.unchanged, plan.conflicts)
                 val pinHashes = EncryptedBackups.readNotePins(zipFile)
 
                 // Preservar relaciones de las carpetas aunque haya IDs ocupados
@@ -310,7 +361,13 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 // Restaurar una sola vez los fondos compartidos. Las carpetas
                 // y las notas se enlazan a nuevos nombres aleatorios locales.
-                val wallpaperNames = (notebooks.map { it.wallpaperName } +
+                val existingFolders = this@BaseNoteModel.database.getNotebookFolderDao().listOnce()
+                val reusedFolder = notebooks.associate { folder ->
+                    folder.id to existingFolders.firstOrNull {
+                        it.name == folder.name && it.passwordHash == folder.passwordHash }?.id
+                }
+                val newFolders = notebooks.filter { reusedFolder[it.id] == null }
+                val wallpaperNames = (newFolders.map { it.wallpaperName } +
                     baseNotes.map { it.wallpaperName }).filter { it.isNotBlank() }.distinct()
                 val wallpaperRemap = HashMap<String, String>()
                 val wallpaperRoot = File(app.filesDir, "SecureMedia/Wallpapers")
@@ -325,7 +382,8 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 }
 
                 val remap = HashMap<Long, Long>()
-                for (folder in notebooks) {
+                reusedFolder.forEach { (oldId, existingId) -> if (existingId != null) remap[oldId] = existingId }
+                for (folder in newFolders) {
                     val newId = this@BaseNoteModel.database.getNotebookFolderDao()
                         .insert(folder.copy(id = 0L,
                             wallpaperName = wallpaperRemap[folder.wallpaperName] ?: ""))
@@ -342,6 +400,9 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 var current = wallpaperNames.size + 1
 
+                // La importación cambia los nombres cifrados: los spans incrustados
+                // deben actualizarse con el nuevo nombre, sin perder su posición.
+                val imageNameMap = HashMap<String, String>()
                 // Don't let a single image bring down the entire backup
                 baseNotes.forEach { baseNote ->
                     baseNote.images.forEach { image ->
@@ -352,6 +413,7 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                                 val name = "${UUID.randomUUID()}.$extension"
                                 val file = File(mediaRoot, name)
                                 image.name = name
+                                imageNameMap[entry.name.substringAfterLast('/')] = name
                                 val imageStream = zipFile.getInputStream(entry)
                                 SecureMedia.encryptFromStream(app, imageStream, file)
                             }
@@ -391,9 +453,13 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
                 for ((index, note) in resolvedNotes.withIndex()) {
                     val localId = importedIds.getOrNull(index) ?: continue
                     val converted = note.spans.map { span ->
-                        if (span.link && RoseInternalLinks.parse(span.url) != null)
-                            span.copy(url = RoseInternalLinks.remap(span.url, noteIdMap, remap))
-                        else span
+                        when {
+                            span.link && RoseInternalLinks.parse(span.url) != null ->
+                                span.copy(url = RoseInternalLinks.remap(span.url, noteIdMap + skippedIds, remap))
+                            span.imageName != null && imageNameMap.containsKey(span.imageName) ->
+                                span.copy(imageName = imageNameMap[span.imageName])
+                            else -> span
+                        }
                     }
                     if (converted != note.spans) {
                         baseNoteDao.insert(note.copy(id = localId,
@@ -465,7 +531,10 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
 
         return BaseNote(0, type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, reminder,
             cursor.getColumnIndex("notebookId").takeIf { it >= 0 }?.let(cursor::getLong) ?: 0L,
-            cursor.getColumnIndex("wallpaperName").takeIf { it >= 0 }?.let(cursor::getString) ?: "")
+            cursor.getColumnIndex("wallpaperName").takeIf { it >= 0 }?.let(cursor::getString) ?: "",
+            cursor.getColumnIndex("uuid").takeIf { it >= 0 }?.let(cursor::getString) ?: "",
+            cursor.getColumnIndex("modifiedAt").takeIf { it >= 0 }?.let(cursor::getLong)
+                ?.takeIf { it > 0L } ?: timestamp)
     }
 
     private fun <T> convertCursorToList(cursor: Cursor, convert: (cursor: Cursor) -> T): ArrayList<T> {
@@ -517,14 +586,14 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
 
 
     suspend fun getJSONFile(baseNote: BaseNote) = withContext(Dispatchers.IO) {
-        val file = File(getExportedPath(), "Untitled.json")
+        val file = File(getExportedPath(), exportName(baseNote, "json"))
         val json = getJSON(baseNote)
         file.writeText(json)
         file
     }
 
     suspend fun getTXTFile(baseNote: BaseNote) = withContext(Dispatchers.IO) {
-        val file = File(getExportedPath(), "Untitled.txt")
+        val file = File(getExportedPath(), exportName(baseNote, "txt"))
         val writer = file.bufferedWriter()
 
         val date = DateFormat.getDateInstance(DateFormat.FULL).format(baseNote.timestamp)
@@ -547,14 +616,14 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun getHTMLFile(baseNote: BaseNote) = withContext(Dispatchers.IO) {
-        val file = File(getExportedPath(), "Untitled.html")
+        val file = File(getExportedPath(), exportName(baseNote, "html"))
         val html = getHTML(baseNote, preferences.showDateCreated())
         file.writeText(html)
         file
     }
 
     fun getPDFFile(baseNote: BaseNote, onResult: PostPDFGenerator.OnResult) {
-        val file = File(getExportedPath(), "Untitled.pdf")
+        val file = File(getExportedPath(), exportName(baseNote, "pdf"))
         val html = getHTML(baseNote, preferences.showDateCreated())
         PostPDFGenerator.create(file, html, app, onResult)
     }
@@ -564,6 +633,19 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
         val id = actionMode.selectedIds.toLongArray()
         actionMode.close(false)
         executeAsync { baseNoteDao.updatePinned(id, pinned) }
+    }
+
+    /** Fijar o desfijar una sola nota (gesto de deslizar), sin tocar la selección. */
+    fun pinNote(id: Long, pinned: Boolean) {
+        executeAsync { baseNoteDao.updatePinned(longArrayOf(id), pinned) }
+    }
+
+    /** Mover una sola nota a otra carpeta del sistema (gesto de deslizar / deshacer). */
+    fun moveNote(id: Long, folder: Folder) {
+        executeAsync {
+            baseNoteDao.move(longArrayOf(id), folder)
+            ReminderReceiver.sync(app, longArrayOf(id))
+        }
     }
 
     fun colorBaseNote(color: Color) {
@@ -581,7 +663,10 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
     fun moveBaseNotes(folder: Folder) {
         val ids = actionMode.selectedIds.toLongArray()
         actionMode.close(false)
-        executeAsync { baseNoteDao.move(ids, folder) }
+        executeAsync {
+            baseNoteDao.move(ids, folder)
+            ReminderReceiver.sync(app, ids)
+        }
     }
 
     fun updateBaseNoteLabels(labels: List<String>, id: Long) {
@@ -639,6 +724,10 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
         }
         if (ids.isNotEmpty()) {
             WidgetProvider.sendBroadcast(app, ids)
+            // El hash del PIN de una nota eliminada no debe sobrevivir ni viajar en las copias.
+            ids.forEach { id ->
+                if (PinSecurity.noteLocked(app, id)) PinSecurity.removeNotePin(app, id)
+            }
         }
         if (reminderIds.isNotEmpty()) {
             ReminderReceiver.deleteReminders(app, manager, reminderIds)
@@ -675,6 +764,11 @@ class BaseNoteModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun getBackupDir() = getEmptyFolder("backup")
+
+    private fun exportName(note: BaseNote, extension: String): String =
+        Operations.fileName(note.title, app.getString(
+            if (note.type == Type.LIST) R.string.task_list else R.string.untitled_note_link)) +
+            "." + extension
 
     private fun getExportedPath() = getEmptyFolder("exported")
 

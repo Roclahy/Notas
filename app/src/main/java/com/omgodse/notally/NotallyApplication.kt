@@ -1,5 +1,6 @@
 package com.omgodse.notally
 
+import com.omgodse.notally.miscellaneous.IO
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
@@ -10,12 +11,14 @@ import android.content.SharedPreferences
 import android.preference.PreferenceManager
 import android.app.Activity
 import android.os.Bundle
+import com.omgodse.notally.diagnostics.NotasErrorReport
 import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.security.SecureMedia
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.appcompat.app.AppCompatDelegate
+import com.omgodse.notally.backup.BackupMediaPolicy
 import com.omgodse.notally.backup.BackupScheduler
 import com.omgodse.notally.backup.RoseDriveState
 import com.omgodse.notally.room.NotallyDatabase
@@ -25,6 +28,7 @@ import androidx.work.WorkManager
 import com.omgodse.notally.preferences.Preferences
 import com.omgodse.notally.preferences.Theme
 import java.util.concurrent.TimeUnit
+import java.io.File
 
 class NotallyApplication : Application() {
     override fun attachBaseContext(base: Context) {
@@ -35,6 +39,11 @@ class NotallyApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        NotasErrorReport.install(this)
+        // Remove obsolete per-link logs. No note contents or databases touched.
+        File(filesDir, "logs/notas-enlaces.log").delete()
+        File(filesDir, "logs/notas-enlaces.log.1").delete()
+        File(filesDir, "logs/Notas-registro-enlaces.txt").delete()
         // Elimina archivos ZIP temporales de restauraciones interrumpidas.
         java.io.File(cacheDir,"encrypted_restore").listFiles()?.forEach { it.delete() }
         // Los temporales legibles de la sesión anterior nunca se conservan.
@@ -54,12 +63,21 @@ class NotallyApplication : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             private var visibleActivities = 0
             override fun onActivityCreated(activity: Activity, state: Bundle?) {}
-            override fun onActivityStarted(activity: Activity) { visibleActivities++ }
+            override fun onActivityStarted(activity: Activity) {
+                if (visibleActivities == 0) {
+                    PinSecurity.onAppReturnedToForeground(this@NotallyApplication)
+                    NotasErrorReport.setForeground(true)
+                }
+                visibleActivities++
+            }
             override fun onActivityResumed(activity: Activity) {}
             override fun onActivityPaused(activity: Activity) {}
             override fun onActivityStopped(activity: Activity) {
                 visibleActivities = (visibleActivities - 1).coerceAtLeast(0)
-                if (visibleActivities == 0) PinSecurity.appUnlocked = false
+                if (visibleActivities == 0) {
+                    NotasErrorReport.setForeground(false)
+                    PinSecurity.onAppWentToBackground()
+                }
             }
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
             override fun onActivityDestroyed(activity: Activity) {}
@@ -84,6 +102,8 @@ class NotallyApplication : Application() {
                     network: Network, capabilities: NetworkCapabilities
                 ) {
                     if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                        (!BackupMediaPolicy.wifiOnly(this@NotallyApplication) ||
+                            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) &&
                         RoseDriveState.enabled(this@NotallyApplication) &&
                         RoseDriveState.isWaitingForConnection(this@NotallyApplication)) {
                         CoroutineScope(Dispatchers.IO).launch {
@@ -122,13 +142,28 @@ class NotallyApplication : Application() {
         // El estado solo pasa a sincronizado después de que Drive acepte
         // una copia cifrada completa, no al ejecutar esta observación.
         var observed: Map<Long, String>? = null
+        val fingerprints = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
+        var fingerprintJob: kotlinx.coroutines.Job? = null
         NotallyDatabase.getDatabase(this).getBaseNoteDao().getAll().observeForever { notes ->
-            val current = RoseDriveState.snapshot(notes)
-            if (current != observed) {
-                observed = current
-                RoseDriveState.invalidate()
-                if (RoseDriveState.enabled(this) && !RoseDriveState.allSynced(this, notes)) {
-                    BackupScheduler.changed(this)
+            // Calcular las huellas de todas las notas no debe ocupar el hilo de pantalla.
+            fingerprintJob?.cancel()
+            fingerprintJob = fingerprints.launch {
+                // Recupera las listas ocultas, también las que vengan de una copia antigua.
+                try {
+                    if (NotallyDatabase.getDatabase(this@NotallyApplication).getBaseNoteDao().recoverHiddenLists(notes))
+                        return@launch // Room vuelve a avisar con las listas ya recuperadas.
+                } catch (error: Exception) {
+                    if (error is kotlinx.coroutines.CancellationException) throw error
+                    android.util.Log.e("NotasRecovery", "Unable to recover lists: ${error.javaClass.simpleName}")
+                }
+                val current = RoseDriveState.snapshot(notes)
+                if (current != observed) {
+                    observed = current
+                    RoseDriveState.invalidate()
+                    if (RoseDriveState.enabled(this@NotallyApplication) &&
+                        !RoseDriveState.allSynced(this@NotallyApplication, notes)) {
+                        BackupScheduler.changed(this@NotallyApplication)
+                    }
                 }
             }
         }

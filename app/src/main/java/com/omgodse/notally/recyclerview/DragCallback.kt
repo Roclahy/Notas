@@ -5,7 +5,6 @@ import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.RecyclerView.ViewHolder
 import com.omgodse.notally.recyclerview.adapter.MakeListAdapter
-import java.util.Collections
 
 class DragCallback(private val elevation: Float, private val adapter: MakeListAdapter) : ItemTouchHelper.Callback() {
 
@@ -15,6 +14,7 @@ class DragCallback(private val elevation: Float, private val adapter: MakeListAd
 
 
     override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: ViewHolder): Int {
+        if (adapter.modelIndex(viewHolder.adapterPosition) < 0) return 0 // el encabezado no se arrastra
         val drag = ItemTouchHelper.UP or ItemTouchHelper.DOWN
         return makeMovementFlags(drag, 0)
     }
@@ -22,9 +22,8 @@ class DragCallback(private val elevation: Float, private val adapter: MakeListAd
     override fun onMove(view: RecyclerView, viewHolder: ViewHolder, target: ViewHolder): Boolean {
         val from = viewHolder.adapterPosition
         val to = target.adapterPosition
-        Collections.swap(adapter.list, from, to)
-        adapter.notifyItemMoved(from, to)
-        return true
+        if (from < 0 || to < 0) return false
+        return adapter.move(from, to)
     }
 
 

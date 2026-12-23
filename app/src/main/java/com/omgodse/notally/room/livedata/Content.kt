@@ -1,5 +1,6 @@
 package com.omgodse.notally.room.livedata
 
+import androidx.lifecycle.Observer
 import androidx.lifecycle.LiveData
 import com.omgodse.notally.room.BaseNote
 import com.omgodse.notally.room.Item
@@ -22,9 +23,17 @@ import com.omgodse.notally.room.Item
  * To stop this, this class acts as a wrapper over the LiveData returned
  * by Room and continuously observes it.
  */
-class Content(liveData: LiveData<List<BaseNote>>, transform: (List<BaseNote>) -> List<Item>) : LiveData<List<Item>>() {
+class Content(
+    private val source: LiveData<List<BaseNote>>,
+    transform: (List<BaseNote>) -> List<Item>
+) : LiveData<List<Item>>() {
+
+    private val observer = Observer<List<BaseNote>> { list -> value = transform(list) }
 
     init {
-        liveData.observeForever { list -> value = transform(list) }
+        source.observeForever(observer)
     }
+
+    /** El ViewModel deja de existir: no seguir escuchando la base de datos. */
+    fun dispose() = source.removeObserver(observer)
 }

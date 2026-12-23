@@ -1,6 +1,7 @@
 package com.omgodse.notally.activities
 
 import android.app.Activity
+import com.omgodse.notally.miscellaneous.goldInk
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -38,7 +39,7 @@ class DrawingActivity : NotasBaseActivity() {
         fun button(textId: Int, onClick: () -> Unit): TextView = TextView(this).apply {
             text = getString(textId)
             textSize = 15f
-            setTextColor(0xFFF1C45B.toInt())
+            setTextColor(this@DrawingActivity.goldInk)
             setPadding(dp(10),dp(12),dp(10),dp(12))
             setOnClickListener { onClick() }
         }
@@ -96,8 +97,8 @@ class DrawingActivity : NotasBaseActivity() {
                     0 -> values[0].toInt()
                     else -> (values[index] * 100).toInt()
                 }
-                progressTintList = android.content.res.ColorStateList.valueOf(0xFFF1C45B.toInt())
-                thumbTintList = android.content.res.ColorStateList.valueOf(0xFFF1C45B.toInt())
+                progressTintList = android.content.res.ColorStateList.valueOf(this@DrawingActivity.goldInk)
+                thumbTintList = android.content.res.ColorStateList.valueOf(this@DrawingActivity.goldInk)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                         values[index] = if (index == 0) progress.toFloat() else progress / 100f

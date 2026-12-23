@@ -1,5 +1,6 @@
 package com.omgodse.notally.activities
 
+import androidx.activity.addCallback
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -60,7 +61,8 @@ class RecordAudio : NotasBaseActivity() {
             }
         }
 
-        binding.Toolbar.setNavigationOnClickListener { onBackPressed() }
+        binding.Toolbar.setNavigationOnClickListener { leave() }
+        onBackPressedDispatcher.addCallback(this) { leave() }
     }
 
     override fun onDestroy() {
@@ -75,19 +77,16 @@ class RecordAudio : NotasBaseActivity() {
         }
     }
 
-    override fun onBackPressed() {
+    private fun leave() {
         val service = this.service
-        if (service != null) {
-            if (service.status != Status.READY) {
-                MaterialAlertDialogBuilder(this)
-                    .setMessage(R.string.save_recording)
-                    .setPositiveButton(R.string.save) { _, _ -> stopRecording(service) }
-                    .setNegativeButton(R.string.discard) { _, _ -> discard(service) }
-                    .show()
-            } else super.onBackPressed()
-        } else super.onBackPressed()
+        if (service != null && service.status != Status.READY) {
+            MaterialAlertDialogBuilder(this)
+                .setMessage(R.string.save_recording)
+                .setPositiveButton(R.string.save) { _, _ -> stopRecording(service) }
+                .setNegativeButton(R.string.discard) { _, _ -> discard(service) }
+                .show()
+        } else finish()
     }
-
 
     private fun discard(service: AudioRecordService) {
         service.stop()

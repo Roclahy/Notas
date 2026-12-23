@@ -1,6 +1,7 @@
 package com.omgodse.notally.security
 
 import androidx.activity.ComponentActivity as Activity
+import com.omgodse.notally.miscellaneous.goldInk
 import android.content.DialogInterface
 import android.text.InputFilter
 import android.text.TextWatcher
@@ -33,7 +34,7 @@ object PinDialogs {
         }
         val lock = ImageView(activity).apply {
             setImageResource(R.drawable.notas_lock)
-            imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
+            imageTintList = ColorStateList.valueOf(activity.goldInk)
             setPadding(dp(10),dp(10),dp(10),dp(10))
         }
         panel.addView(lock, LinearLayout.LayoutParams(dp(58),dp(58)))
@@ -57,7 +58,7 @@ object PinDialogs {
             background = GradientDrawable().apply {
                 setColor(com.google.android.material.color.MaterialColors.getColor(activity, com.google.android.material.R.attr.colorSurface, Color.WHITE))
                 cornerRadius = dp(17).toFloat()
-                setStroke(dp(1), 0xFFF1C45B.toInt())
+                setStroke(dp(1), activity.goldInk)
             }
         }
         panel.addView(input, LinearLayout.LayoutParams(-1,dp(65)))
@@ -79,17 +80,27 @@ object PinDialogs {
     }
 
     fun check(activity: Activity, key: String, onVerified: () -> Unit, onCancel: () -> Unit = {}) {
-        ask(activity, R.string.enter_pin, true, onCancel,
-            validator = { input -> PinSecurity.verify(activity, key, input) }) {
-            onVerified()
-            true
+        val fallback = {
+            ask(activity, R.string.enter_pin, true, onCancel,
+                validator = { input -> PinSecurity.verify(activity, key, input) },
+                lockout = { PinSecurity.remainingLockout(activity, key) }) {
+                onVerified()
+                true
+            }
+            Unit
         }
+        if (BiometricSecurity.isEnabled(activity, key) &&
+            activity is androidx.fragment.app.FragmentActivity) {
+            BiometricSecurity.authenticate(activity, activity.getString(R.string.biometric_unlock),
+                onVerified, fallback)
+        } else fallback()
     }
 
     private fun ask(
         activity: Activity, title: Int, requiresValidation: Boolean,
         onCancel: () -> Unit,
         validator: ((String) -> Boolean)? = null,
+        lockout: () -> Long = { 0L },
         onEntered: (String) -> Boolean
     ) {
         val (panel, input) = pinField(activity)
@@ -106,6 +117,26 @@ object PinDialogs {
             if (!finished) { finished = true; onCancel() }
         }
         var verifying = false
+        // Con demasiados fallos se cuenta el tiempo restante en vez de rechazar en silencio.
+        fun showLockout(): Boolean {
+            if (lockout() <= 0L) return false
+            val subtitle = panel.getChildAt(1) as android.widget.TextView
+            val normal = activity.getString(R.string.four_digit_pin)
+            input.isEnabled = false
+            activity.lifecycleScope.launch {
+                while (dialog.isShowing) {
+                    val seconds = lockout()
+                    if (seconds <= 0L) break
+                    subtitle.text = activity.getString(R.string.notas_lockout_countdown, seconds)
+                    kotlinx.coroutines.delay(500L)
+                }
+                subtitle.text = normal
+                input.error = null
+                input.isEnabled = true
+                input.requestFocus()
+            }
+            return true
+        }
         fun submitted(pin: String) {
             if (finished || verifying) return
             if (pin.length != 4 || !pin.all(Char::isDigit)) {
@@ -141,8 +172,10 @@ object PinDialogs {
                     onEntered(pin)
                 } else {
                     input.text?.clear()
-                    input.error = activity.getString(R.string.invalid_pin)
-                    input.requestFocus()
+                    if (!showLockout()) {
+                        input.error = activity.getString(R.string.invalid_pin)
+                        input.requestFocus()
+                    }
                 }
             }
         }
@@ -164,8 +197,8 @@ object PinDialogs {
         }
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dialog.show()
-        dialog.getButton(DialogInterface.BUTTON_POSITIVE)?.setTextColor(0xFFF1C45B.toInt())
         input.requestFocus()
+        showLockout()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
     }
 

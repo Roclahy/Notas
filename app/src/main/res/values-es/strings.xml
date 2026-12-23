@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">Notas</string>
+    <string name="internal_app_name">Notas</string>
     <!-- Fragment Titles -->
     <string name="notes">Notas</string>
     <string name="labels">Etiquetas</string>
@@ -49,7 +51,7 @@
     <string name="item">Elemento</string>
     <string name="date">Fecha</string>
     <string name="title">Título</string>
-    <string name="add_item">Añadir elemento</string>
+    <string name="add_item">Añadir tarea</string>
     <string name="drag_handle">Arrastrar para reordenar</string>
     <string name="bold">Negrita</string>
     <string name="link">Enlace</string>
@@ -62,6 +64,7 @@
     <string name="saved_to_device">Guardada en dispositivo</string>
     <string name="saved_to_notally">Guardada en Notas</string>
     <string name="empty_note">Nota vacía</string>
+    <string name="notas_add_content_before_lock">Añade texto o un adjunto antes de proteger esta nota.</string>
     <string name="empty_list">Lista vacía</string>
     <string name="cant_open_link">No se puede abrir el enlace</string>
     <string name="something_went_wrong">Algo salió mal. Inténtalo de nuevo.</string>
@@ -93,8 +96,8 @@
     <string name="follow_system">Seguir el sistema</string>
 
     <string name="content_density">Densidad de contenido</string>
-    <string name="max_items_to_display">Elementos máximos para mostrar en lista</string>
-    <string name="max_lines_to_display">Elementos máximos para mostrar en nota</string>
+    <string name="max_items_to_display">Tareas por lista</string>
+    <string name="max_lines_to_display">Líneas de texto</string>
 
     <string name="backup">Respaldar</string>
 
@@ -130,10 +133,22 @@
     <string name="audio_recordings">Grabaciones de audio</string>
     <string name="select_labels">Seleccionar etiquetas</string>
     <string name="cant_find_note">No se encuentra la nota. Es posible que se haya eliminado</string>
-    <string name="max_lines_to_display_title">Máximo de líneas del título</string>
+    <string name="max_lines_to_display_title">Líneas del título</string>
     <string name="exporting_backup">Exportando copia de seguridad</string>
     <string name="importing_backup">Importando copia de seguridad</string>
     <string name="calculating">Calculando…</string>
+    <string name="sticky_choose_note">Selecciona una nota para tu Stickie</string>
+    <string name="sticky_new_note">Acceso rápido · Nueva nota</string>
+    <string name="sticky_locked">Nota protegida</string>
+    <string name="sticky_locked_hint">Abre Notas para desbloquear</string>
+    <string name="sticky_widget_label">Notas · Stickie 2×2</string>
+    <string name="sticky_choose_style">Color del widget</string>
+    <string name="sticky_gold">Dorado</string>
+    <string name="sticky_light">Claro</string>
+    <string name="sticky_dark">Negro</string>
+    <string name="sticky_amoled">AMOLED</string>
+    <string name="sticky_hint">Toca para escribir una nota</string>
+    <string name="quick_add_note">Agregar nota</string>
     <string name="single_note_or_list">Nota o lista individual</string>
     <string name="select_note">Seleccionar nota</string>
     <string name="adding_images">Añadiendo imágenes</string>
@@ -190,6 +205,13 @@
     <string name="task_list">Lista de tareas</string>
     <plurals name="task_items_summary"><item quantity="one">%d tarea pendiente</item><item quantity="other">%d tareas pendientes</item></plurals>
     <string name="privacy">Privacidad</string>
+    <string name="lock_delay_title">Bloquear al salir de la app</string>
+    <string name="lock_delay_setting">Bloquear después de %1$s</string>
+    <string name="lock_delay_5">5 segundos</string>
+    <string name="lock_delay_10">10 segundos</string>
+    <string name="lock_delay_30">30 segundos</string>
+    <string name="lock_delay_60">1 minuto</string>
+    <string name="lock_delay_300">5 minutos</string>
     <string name="enable_app_pin">Activar PIN de la aplicación</string>
     <string name="disable_app_pin">Desactivar PIN de la aplicación</string>
     <string name="create_pin">Crear PIN de 4 dígitos</string>
@@ -213,6 +235,14 @@
     <string name="hue">Tono</string>
     <string name="saturation">Saturación</string>
     <string name="brightness">Brillo</string>
+    <string name="biometric_unlock">Desbloquear con biometría</string>
+    <string name="enable_app_biometric">Activar desbloqueo biométrico de la app</string>
+    <string name="disable_app_biometric">Desactivar biometría de la app</string>
+    <string name="enable_note_biometric">Permitir biometría para esta nota</string>
+    <string name="disable_note_biometric">Quitar acceso biométrico a esta nota</string>
+    <string name="enable_folder_biometric">Permitir biometría para esta carpeta</string>
+    <string name="disable_folder_biometric">Quitar acceso biométrico a esta carpeta</string>
+    <string name="use_pin">Usar PIN o contraseña</string>
     <string name="lock_screen_hint">Protegido con tu PIN</string>
     <string name="encrypted_auto_backup">Respaldo cifrado automático</string>
     <string name="backup_not_configured">Desactivado · sin conexión por defecto</string>
@@ -291,7 +321,7 @@
     <string name="backlinks">Notas que enlazan aquí</string>
     <string name="backlinks_empty">Todavía no hay notas que enlacen a esta nota.</string>
     <string name="app_language">Idioma</string>
-    <string name="language_system">Predeterminado del sistema</string>
+    <string name="language_system">Del sistema</string>
     <string name="language_spanish">Español</string>
     <string name="language_english">English</string>
     <string name="website">Sitio web</string>
@@ -303,4 +333,109 @@
     <string name="notebook_delete_error">No se pudo eliminar la carpeta.</string>
     <string name="notebook_name_required">Escribe el nombre de la carpeta.</string>
     <string name="notebook_password_optional">Puedes proteger esta carpeta con una contraseña, o continuar sin ella.</string>
+    <plurals name="notas_word_count">
+        <item quantity="one">%d palabra</item>
+        <item quantity="other">%d palabras</item>
+    </plurals>
+    <string name="notas_highlight">Resaltar en dorado</string>
+    <string name="notas_ignore_spelling">Ignorar corrección</string>
+    <string name="notas_auto_images">Incluir fotos y audios en copias automáticas</string>
+    <string name="notas_backup_manual_images">Copia ahora (con fotos y audios)</string>
+    <string name="notas_backup_manual_no_images">Copia ahora (solo texto)</string>
+    <string name="notas_backup_size">Última copia: %1$s</string>
+    <string name="notas_missing_inline_image">Imagen no incluida en esta copia</string>
+    <string name="notas_show_statistics">Mostrar estadísticas</string>
+    <string name="notas_hide_statistics">Ocultar estadísticas</string>
+    <plurals name="notas_tasks_total">
+        <item quantity="one">%d tarea</item>
+        <item quantity="other">%d tareas</item>
+    </plurals>
+    <plurals name="notas_tasks_completed">
+        <item quantity="one">%d completada</item>
+        <item quantity="other">%d completadas</item>
+    </plurals>
+    <string name="notas_notes_moved">Notas movidas a la carpeta</string>
+    <string name="notas_color_intelligent">Inteligente · Color predominante de la foto</string>
+    <string name="diagnostic_header">Diagnóstico</string>
+    <string name="crash_report_open">Informe de errores</string>
+    <string name="crash_report_empty">No hay fallos ni bloqueos registrados. Cuando se detecte un cierre inesperado o posible ANR, Notas creará Notas-Reporte.txt de forma privada en este dispositivo.</string>
+    <string name="crash_report_share">Compartir Notas-Reporte.txt</string>
+    <string name="crash_report_clear">Borrar informe</string>
+    <string name="crash_report_clear_confirm">¿Borrar el informe de errores local? Tus notas se conservarán.</string>
+    <string name="crash_report_share_failed">No se pudo compartir el informe de errores.</string>
+    <string name="link_save_failed">No se pudo guardar el enlace de la nota.</string>
+    <string name="notebook_rename">Renombrar carpeta</string>
+    <string name="notebook_renamed">Carpeta renombrada</string>
+    <string name="notebook_name_exists">Ya existe una carpeta con ese nombre.</string>
+    <string name="notebook_rename_error">No se pudo renombrar la carpeta.</string>
+    <string name="notas_wifi_only">Copiar solo con Wi-Fi</string>
+    <string name="google_drive_quota_full">Google Drive está lleno. Libera espacio para seguir haciendo copias.</string>
+    <string name="google_drive_photos_pending">Texto respaldado · fotos y audios sin incluir</string>
+    <string name="section_today">Hoy</string>
+    <string name="section_yesterday">Ayer</string>
+    <string name="section_previous_7">Últimos 7 días</string>
+    <string name="section_previous_30">Últimos 30 días</string>
+    <string name="checklist_completed">Completadas · %1$d</string>
+    <string name="moved_to_deleted">Nota movida a Eliminados</string>
+    <string name="notas_channel_reminders">Recordatorios</string>
+    <string name="notas_restored_copy_suffix">(copia restaurada)</string>
+    <string name="notas_find_no_results">No hay resultados</string>
+    <string name="notas_image_file_name">Imagen de Notas</string>
+    <string name="notas_lockout_countdown">Demasiados intentos. Prueba de nuevo en %1$d s</string>
+    <string name="notas_import_summary">Restauradas: %1$d · Ya estaban: %2$d · Con ambas versiones: %3$d</string>
+
+    <string name="notas_view_as_cards">Ver como tarjetas</string>
+    <string name="notas_view_as_list">Ver como lista</string>
+    <string name="notas_new_note">Nota nueva</string>
+    <string name="notas_no_text">Sin texto</string>
+    <string name="notas_all_done">Todo completado</string>
+    <string name="notas_more_items">+%1$d más</string>
+    <string name="notas_empty_home">Aún no hay notas aquí</string>
+    <string name="notas_empty_archive">No hay notas archivadas</string>
+    <string name="notas_empty_deleted">No hay notas eliminadas</string>
+    <string name="notas_empty_search">Nada coincide con tu búsqueda. En las notas bloqueadas solo se busca el título.</string>
+    <string name="notas_search_hint">Busca en títulos, textos y tareas</string>
+    <string name="notas_on_this_phone">En este teléfono</string>
+    <string name="notas_others">Otros</string>
+    <string name="notas_pinned_done">Nota fijada</string>
+    <string name="notas_unpinned_done">Nota desfijada</string>
+    <string name="notas_selected">Seleccionada</string>
+    <string name="notas_go_back">Volver</string>
+    <plurals name="notas_note_count"><item quantity="one">%d nota</item><item quantity="other">%d notas</item></plurals>
+
+    <string name="notas_drive">Google Drive</string>
+    <string name="notas_drive_off">Sin conectar</string>
+    <string name="notas_drive_on">Copia cifrada activada</string>
+    <string name="notas_drive_error">La última copia falló</string>
+    <string name="notas_drive_ok">Todo sincronizado</string>
+    <string name="notas_drive_text_ok">Texto al día</string>
+    <string name="notas_drive_no_connection">Esperando conexión</string>
+    <string name="notas_drive_will_retry">La copia se enviará sola cuando haya red.</string>
+    <string name="notas_drive_media_size">%1$s. Se envían cuando tú quieras</string>
+    <string name="notas_drive_send">Enviar</string>
+    <string name="notas_drive_sending">Enviando…</string>
+    <string name="notas_drive_sync_now">Sincronizar ahora</string>
+    <string name="notas_drive_started">Copia en marcha</string>
+    <string name="notas_drive_automatic">Copia automática</string>
+    <string name="notas_drive_on_change">Al cambiar una nota</string>
+    <string name="notas_drive_on_change_hint">Si lo apagas, quedan la copia diaria y la manual</string>
+    <string name="notas_drive_wifi_hint">No usa tus datos móviles</string>
+    <string name="notas_drive_images_hint">Sube también los adjuntos. Puede tardar con Internet lento</string>
+    <string name="notas_drive_copies">Copias guardadas</string>
+    <string name="notas_drive_disconnect_message">Las copias que ya están en Drive se conservan. Para volver a activarla tendrás que elegir una contraseña de recuperación.</string>
+    <string name="notas_drive_turn_off">Desactivar</string>
+    <string name="notas_cards">Tarjetas</string>
+    <string name="notas_local_copies">Copia en archivo</string>
+    <string name="notas_app_pin">PIN de la aplicación</string>
+    <string name="notas_app_biometric">Huella o rostro</string>
+    <string name="notas_creator">Creada por</string>
+    <string name="notas_icons_credit">Iconos: Solar, de 480 Design (CC BY 4.0).</string>
+    <plurals name="notas_drive_media"><item quantity="one">%d foto o audio pendiente</item><item quantity="other">%d fotos y audios pendientes</item></plurals>
+
+    <string name="notas_bullets">Viñetas</string>
+    <string name="notas_tile_move">Mover</string>
+    <string name="notas_tile_lock">Bloquear</string>
+    <string name="notas_tile_unlock">Quitar PIN</string>
+    <string name="notas_tile_remind">Avisar</string>
+    <string name="notas_list_total">Total:</string>
 </resources>

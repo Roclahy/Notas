@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <application
+        android:enableOnBackInvokedCallback="true"
+        tools:targetApi="34"
         android:name=".NotallyApplication"
         android:allowBackup="false"
         android:appCategory="productivity"
@@ -41,7 +43,8 @@
         <activity
             android:name=".activities.MainActivity"
             android:exported="true"
-            android:theme="@style/MainActivity">
+            android:theme="@style/MainActivity"
+            android:windowSoftInputMode="adjustResize">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -56,10 +59,12 @@
 
         <activity
             android:name=".activities.MakeList"
+            android:theme="@style/Editor"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".activities.TakeNote"
+            android:theme="@style/Editor"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
 
@@ -95,7 +100,7 @@
         <receiver
             android:name=".widget.WidgetProvider"
             android:exported="false"
-            android:label="@string/single_note_or_list">
+            android:label="@string/sticky_widget_label">
 
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -119,8 +124,15 @@
         </receiver>
 
         <service
-            android:name=".widget.WidgetService"
-            android:permission="android.permission.BIND_REMOTEVIEWS" />
+            android:name=".widget.AddNoteTileService"
+            android:label="@string/quick_add_note"
+            android:icon="@drawable/notas_tile_sticky_note03"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".AttachmentDeleteService"

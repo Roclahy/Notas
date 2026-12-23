@@ -36,6 +36,12 @@ object Operations {
         return File(folder, "Log.v1.txt")
     }
 
+    /** Nombre de archivo a partir del título, sin caracteres que Android o Windows rechacen. */
+    fun fileName(title: String, fallback: String): String =
+        title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), " ")
+            .replace(Regex("""\s+"""), " ").trim().trim('.').take(60).trim()
+            .ifBlank { fallback }
+
     fun log(app: Application, throwable: Throwable) {
         val file = getLog(app)
         val output = FileOutputStream(file, true)
@@ -74,6 +80,9 @@ object Operations {
             Color.FLOWER -> R.color.Flower
             Color.BLOSSOM -> R.color.Blossom
             Color.CLAY -> R.color.Clay
+            // Se obtiene dinámicamente de una imagen y nunca se persiste
+            // un RGB fijo. Si no hay imagen, fondo predeterminado.
+            Color.INTELLIGENT -> R.color.Default
         }
         return ContextCompat.getColor(context, id)
     }
@@ -103,6 +112,16 @@ object Operations {
         }
     }
 
+
+    /** Texto para compartir una lista: las tareas y, si hay importes, su total por moneda. */
+    fun getSharedBody(context: Context, list: List<ListItem>) = buildString {
+        append(getBody(list))
+        val totals = ListTotals.of(list)
+        if (totals.isNotEmpty()) appendLine()
+        for (total in totals) {
+            appendLine("${context.getString(R.string.notas_list_total)} ${total.breakdown}${total.amount}")
+        }
+    }
 
     fun bindLabels(group: ViewGroup, labels: List<String>, textSize: Float) {
         if (labels.isEmpty()) {

@@ -1,6 +1,7 @@
 package com.omgodse.notally.activities
 
 import android.content.ClipData
+import com.omgodse.notally.miscellaneous.dangerInk
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -124,12 +125,13 @@ class ViewImage : NotasBaseActivity() {
                 saveToDevice(image)
             }
         }
-        binding.Toolbar.menu.add(R.string.delete, R.drawable.delete) {
+        val deleteAction = binding.Toolbar.menu.add(R.string.delete, R.drawable.delete) {
             val position = layoutManager.findFirstCompletelyVisibleItemPosition()
             if (position != -1) {
                 delete(position, adapter)
             }
         }
+        deleteAction.icon?.mutate()?.setTint(this@ViewImage.dangerInk)
     }
 
 
@@ -163,7 +165,7 @@ class ViewImage : NotasBaseActivity() {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
             intent.type = image.mimeType
             intent.addCategory(Intent.CATEGORY_OPENABLE)
-            intent.putExtra(Intent.EXTRA_TITLE, "Notally Image")
+            intent.putExtra(Intent.EXTRA_TITLE, getString(R.string.notas_image_file_name))
 
             currentImage = image
             startActivityForResult(intent, REQUEST_EXPORT_FILE)

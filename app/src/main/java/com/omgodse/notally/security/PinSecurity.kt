@@ -17,8 +17,37 @@ import javax.crypto.spec.PBEKeySpec
 object PinSecurity {
     private const val PREFS = "notas_access_control"
     private const val APP_KEY = "pin:app"
+    private const val LOCKOUT_MS = 60_000L
     @Volatile var appUnlocked = false
+    // Monotonic time, never system wall-clock time (resistant to date changes).
+    @Volatile private var backgroundAtMs = -1L
+    private val allowedRelockSeconds = setOf(5, 10, 30, 60, 300)
     private val random = SecureRandom()
+
+    fun appRelockDelaySeconds(context: Context): Int =
+        prefs(context).getInt("app:relock_seconds", 5)
+            .takeIf { it in allowedRelockSeconds } ?: 5
+
+    fun setAppRelockDelaySeconds(context: Context, seconds: Int) {
+        require(seconds in allowedRelockSeconds)
+        prefs(context).edit().putInt("app:relock_seconds", seconds).apply()
+    }
+
+    /** Recordar cuándo toda la aplicación deja de estar visible, no entre pantallas internas. */
+    fun onAppWentToBackground() {
+        backgroundAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /** Comprobar al volver: el bloqueo se pide solo cuando ya venció el intervalo. */
+    fun onAppReturnedToForeground(context: Context) {
+        val backgroundAt = backgroundAtMs
+        backgroundAtMs = -1L
+        if (appEnabled(context) && backgroundAt >= 0L &&
+            SystemClock.elapsedRealtime() - backgroundAt >=
+                appRelockDelaySeconds(context) * 1000L) {
+            appUnlocked = false
+        }
+    }
 
     // El PIN vive fuera de Room: los cambios deben avisar a las tarjetas
     // aunque el contenido de la nota no haya sido modificado.
@@ -79,10 +108,12 @@ object PinSecurity {
     }
     fun removeAppPin(context: Context) {
         clear(context, APP_KEY)
+        BiometricSecurity.setEnabled(context, APP_KEY, false)
         appUnlocked = true
     }
     fun removeNotePin(context: Context, id: Long) {
         clear(context, noteKey(id))
+        BiometricSecurity.setEnabled(context, noteKey(id), false)
         mutableNoteChanges.postValue(id)
     }
 
@@ -113,7 +144,24 @@ object PinSecurity {
 
     fun remainingLockout(c: Context, key: String): Long {
         val until = prefs(c).getLong("$key:until", 0L)
-        return ((until - SystemClock.elapsedRealtime()) / 1000).coerceAtLeast(0L)
+        val remainingMs = until - SystemClock.elapsedRealtime()
+        // elapsedRealtime() vuelve a cero al reiniciar: un valor guardado más
+        // lejano que el bloqueo máximo solo puede venir de antes del reinicio.
+        // Se limita para no dejar a la persona sin acceso durante días.
+        return (remainingMs.coerceAtMost(LOCKOUT_MS) / 1000).coerceAtLeast(0L)
+    }
+
+    /** Cinco fallos seguidos bloquean un minuto. Vale para PIN y contraseñas de carpeta. */
+    fun registerFailure(c: Context, key: String) {
+        val count = prefs(c).getInt("$key:attempts", 0) + 1
+        if (count >= 5) {
+            prefs(c).edit().putInt("$key:attempts", 0)
+                .putLong("$key:until", SystemClock.elapsedRealtime() + LOCKOUT_MS).apply()
+        } else prefs(c).edit().putInt("$key:attempts", count).apply()
+    }
+
+    fun clearFailures(c: Context, key: String) {
+        prefs(c).edit().remove("$key:attempts").remove("$key:until").apply()
     }
 
     fun verify(c: Context, key: String, pin: String): Boolean {
@@ -133,11 +181,7 @@ object PinSecurity {
         if (matched) {
             prefs(c).edit().remove("$key:attempts").remove("$key:until").apply()
         } else {
-            val count = prefs(c).getInt("$key:attempts", 0) + 1
-            if (count >= 5) {
-                prefs(c).edit().putInt("$key:attempts", 0)
-                    .putLong("$key:until", SystemClock.elapsedRealtime() + 60_000L).apply()
-            } else prefs(c).edit().putInt("$key:attempts", count).apply()
+            registerFailure(c, key)
         }
         return matched
     }

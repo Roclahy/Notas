@@ -1,51 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Las animaciones entre pantallas se eligen en MainActivity.go(). -->
 <navigation xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     app:startDestination="@+id/Notes">
 
     <fragment
         android:id="@+id/Notes"
-        android:name="com.omgodse.notally.fragments.Notes"
-        android:label="@string/app_name">
+        android:name="com.omgodse.notally.fragments.Notes" />
 
-        <action
-            android:id="@+id/NotesToSearch"
-            app:destination="@id/Search"
-            app:enterAnim="@anim/nav_default_enter_anim"
-            app:exitAnim="@anim/nav_default_exit_anim"
-            app:popEnterAnim="@anim/nav_default_pop_enter_anim"
-            app:popExitAnim="@anim/nav_default_pop_exit_anim" />
-    </fragment>
+    <fragment
+        android:id="@+id/Folders"
+        android:name="com.omgodse.notally.fragments.Folders" />
 
     <fragment
         android:id="@+id/Labels"
-        android:name="com.omgodse.notally.fragments.Labels"
-        android:label="@string/labels">
-
-        <action
-            android:id="@+id/LabelsToDisplayLabel"
-            app:destination="@id/DisplayLabel"
-            app:enterAnim="@anim/nav_default_enter_anim"
-            app:exitAnim="@anim/nav_default_exit_anim"
-            app:popEnterAnim="@anim/nav_default_pop_enter_anim"
-            app:popExitAnim="@anim/nav_default_pop_exit_anim" />
-
-    </fragment>
+        android:name="com.omgodse.notally.fragments.Labels" />
 
     <fragment
         android:id="@+id/Deleted"
-        android:name="com.omgodse.notally.fragments.Deleted"
-        android:label="@string/deleted" />
+        android:name="com.omgodse.notally.fragments.Deleted" />
 
     <fragment
         android:id="@+id/Archived"
-        android:name="com.omgodse.notally.fragments.Archived"
-        android:label="@string/archived" />
+        android:name="com.omgodse.notally.fragments.Archived" />
 
     <fragment
         android:id="@+id/Settings"
-        android:name="com.omgodse.notally.fragments.Settings"
-        android:label="@string/settings" />
+        android:name="com.omgodse.notally.fragments.Settings" />
+
+    <fragment
+        android:id="@+id/Drive"
+        android:name="com.omgodse.notally.fragments.Drive" />
 
     <fragment
         android:id="@+id/Search"
@@ -53,7 +38,6 @@
 
     <fragment
         android:id="@+id/DisplayLabel"
-        android:name="com.omgodse.notally.fragments.DisplayLabel"
-        android:label="{SelectedLabel}" />
+        android:name="com.omgodse.notally.fragments.DisplayLabel" />
 
 </navigation>

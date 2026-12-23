@@ -1,6 +1,7 @@
 package com.omgodse.notally.activities
 
 import android.content.ComponentName
+import com.omgodse.notally.miscellaneous.dangerInk
 import android.content.Intent
 import android.content.ServiceConnection
 import android.net.Uri
@@ -92,11 +93,12 @@ class PlayAudio : NotasBaseActivity() {
 
 
     private fun setupToolbar(binding: ActivityPlayAudioBinding) {
-        binding.Toolbar.setNavigationOnClickListener { onBackPressed() }
+        binding.Toolbar.setNavigationOnClickListener { finish() }
 
         binding.Toolbar.menu.add(R.string.share, R.drawable.share) { share() }
         binding.Toolbar.menu.add(R.string.save_to_device, R.drawable.save) { saveToDevice() }
         binding.Toolbar.menu.add(R.string.delete, R.drawable.delete) { delete() }
+            .icon?.mutate()?.setTint(this@PlayAudio.dangerInk)
     }
 
     private fun share() {
@@ -149,7 +151,7 @@ class PlayAudio : NotasBaseActivity() {
 
     private fun writeAudioToUri(uri: Uri) {
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
+            val saved = withContext(Dispatchers.IO) {
                 val audioRoot = IO.getExternalAudioDirectory(application)
                 val file = if (audioRoot != null) File(audioRoot, audio.name) else null
                 if (file != null && file.exists()) {
@@ -159,9 +161,11 @@ class PlayAudio : NotasBaseActivity() {
                         input.copyTo(output)
                     }
                     output.close()
-                }
+                    true
+                } else false
             }
-            Toast.makeText(this@PlayAudio, R.string.saved_to_device, Toast.LENGTH_LONG).show()
+            Toast.makeText(this@PlayAudio,
+                if (saved) R.string.saved_to_device else R.string.something_went_wrong, Toast.LENGTH_LONG).show()
         }
     }
 

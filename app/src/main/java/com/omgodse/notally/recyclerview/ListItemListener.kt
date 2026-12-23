@@ -9,4 +9,7 @@ interface ListItemListener {
     fun textChanged(position: Int, text: String)
 
     fun checkedChanged(position: Int, checked: Boolean)
+
+    /** Se ha cambiado el orden arrastrando. */
+    fun moved()
 }

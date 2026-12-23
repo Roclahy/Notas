@@ -1,7 +1,8 @@
 package com.omgodse.notally.room.dao
 
+import com.omgodse.notally.room.Type
 import androidx.lifecycle.LiveData
-import androidx.lifecycle.Transformations
+import androidx.lifecycle.map
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -30,6 +31,36 @@ data class NoteLinkIndexRow(
 )
 
 
+private val decryptExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+    Thread(task, "Notas-decrypt").apply { isDaemon = true }
+}
+
+/**
+ * Descifrar todas las notas con LiveData.map ocurre en el hilo principal.
+ * Aquí se hace en un hilo propio y solo se publica el resultado más reciente.
+ */
+private fun <T, R> LiveData<T>.mapOnIo(transform: (T) -> R): LiveData<R> {
+    val result = androidx.lifecycle.MediatorLiveData<R>()
+    val version = java.util.concurrent.atomic.AtomicInteger()
+    result.addSource(this) { value ->
+        val mine = version.incrementAndGet()
+        decryptExecutor.execute {
+            // Si ya llegó una lista más nueva, no gastar batería descifrando esta.
+            if (mine != version.get()) return@execute
+            try {
+                val mapped = transform(value)
+                if (mine == version.get()) result.postValue(mapped)
+            } catch (error: Exception) {
+                // Se conserva la última lista válida en lugar de cerrar la app.
+                android.util.Log.e("NotasDecrypt", "List refresh failed: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+    return result
+}
+
+fun newUuid(): String = java.util.UUID.randomUUID().toString().replace("-", "")
+
 @Dao
 abstract class BaseNoteDao {
     private fun BaseNote.sealed() = copy(
@@ -53,17 +84,30 @@ abstract class BaseNoteDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertStored(baseNote: BaseNote): Long
-    suspend fun insert(baseNote: BaseNote): Long = insertStored(baseNote.sealed())
+    suspend fun insert(baseNote: BaseNote): Long = insertStored(withUuid(baseNote).sealed())
+
+    @Query("SELECT id FROM BaseNote WHERE uuid = :uuid LIMIT 1")
+    abstract fun getIdByUuid(uuid: String): Long?
+
+    @Query("SELECT uuid FROM BaseNote WHERE id = :id")
+    abstract fun getUuid(id: Long): String?
+
+    /** Una edición conserva el uuid guardado; una nota nueva recibe uno nuevo. */
+    private fun withUuid(note: BaseNote): BaseNote {
+        if (note.uuid.isNotBlank()) return note
+        val stored = if (note.id > 0L) getUuid(note.id) else null
+        return note.copy(uuid = stored?.takeIf { it.isNotBlank() } ?: newUuid())
+    }
 
     @Insert
     abstract suspend fun insertStored(baseNotes: List<BaseNote>): List<Long>
     suspend fun insert(baseNotes: List<BaseNote>): List<Long> =
-        insertStored(baseNotes.map { it.sealed() })
+        insertStored(baseNotes.map { withUuid(it).sealed() })
 
 
     @Query(
-        "INSERT INTO BaseNote (type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName)\n" +
-                "SELECT type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName\n" +
+        "INSERT INTO BaseNote (type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName, uuid, modifiedAt)\n" +
+                "SELECT type, folder, color, title, pinned, timestamp, labels, body, spans, items, images, audios, notebookId, wallpaperName, lower(hex(randomblob(16))), modifiedAt\n" +
                 "FROM BaseNote WHERE id IN (:ids)"
     )
     abstract suspend fun copy(ids: LongArray)
@@ -89,10 +133,14 @@ abstract class BaseNoteDao {
     abstract fun getFromNotebookStored(folder: Folder, notebookId: Long): LiveData<List<BaseNote>>
 
     fun getFromNotebook(folder: Folder, notebookId: Long): LiveData<List<BaseNote>> =
-        Transformations.map(getFromNotebookStored(folder, notebookId)) { it.opened() }
+        getFromNotebookStored(folder, notebookId).mapOnIo { it.opened() }
 
     @Query("UPDATE BaseNote SET notebookId = :notebookId WHERE id = :id")
     abstract suspend fun moveToNotebook(id: Long, notebookId: Long)
+
+    /** Conserva contenido, adjuntos y estados; no mueve elementos de la papelera. */
+    @Query("UPDATE BaseNote SET notebookId = :notebookId WHERE id IN (:ids) AND folder = 'NOTES'")
+    abstract suspend fun moveToNotebook(ids: LongArray, notebookId: Long): Int
 
     @Query("""SELECT * FROM BaseNote WHERE folder = :folder AND
         (notebookId = 0 OR notebookId NOT IN
@@ -101,7 +149,7 @@ abstract class BaseNoteDao {
     abstract fun getFromStored(folder: Folder): LiveData<List<BaseNote>>
 
     fun getFrom(folder: Folder): LiveData<List<BaseNote>> =
-        Transformations.map(getFromStored(folder)) { it.opened() }
+        getFromStored(folder).mapOnIo { it.opened() }
 
     @Query("""SELECT * FROM BaseNote WHERE folder = 'NOTES'
         AND (notebookId = 0 OR notebookId NOT IN
@@ -115,7 +163,7 @@ abstract class BaseNoteDao {
     abstract fun getAllStored(): LiveData<List<BaseNote>>
 
     fun getAll(): LiveData<List<BaseNote>> =
-        Transformations.map(getAllStored()) { it.opened() }
+        getAllStored().mapOnIo { it.opened() }
 
     @Query("SELECT * FROM BaseNote")
     abstract fun getAllForSyncStored(): List<BaseNote>
@@ -141,7 +189,8 @@ abstract class BaseNoteDao {
     abstract fun getAllAudios(): List<String>
 
 
-    @Query("SELECT id, reminder FROM BaseNote WHERE reminder IS NOT NULL")
+    /** Las notas de la papelera no avisan. */
+    @Query("SELECT id, reminder FROM BaseNote WHERE reminder IS NOT NULL AND folder != 'DELETED'")
     abstract fun getAllReminders(): List<IdReminder>
 
 
@@ -161,6 +210,16 @@ abstract class BaseNoteDao {
     @Query("UPDATE BaseNote SET folder = :folder WHERE id IN (:ids)")
     abstract suspend fun move(ids: LongArray, folder: Folder)
 
+
+    @Query("UPDATE BaseNote SET type = :type WHERE id IN (:ids)")
+    abstract suspend fun updateType(ids: LongArray, type: Type)
+
+    /** Cierto si había listas guardadas como nota vacía y se han recuperado. */
+    suspend fun recoverHiddenLists(notes: List<BaseNote>): Boolean {
+        val hidden = notes.filter { it.isHiddenList() }.map { it.id }
+        if (hidden.isNotEmpty()) updateType(hidden.toLongArray(), Type.LIST)
+        return hidden.isNotEmpty()
+    }
 
     @Query("UPDATE BaseNote SET color = :color WHERE id IN (:ids)")
     abstract suspend fun updateColor(ids: LongArray, color: Color)
@@ -213,12 +272,12 @@ abstract class BaseNoteDao {
      *
      * Take for example, a request for all base notes having the label
      * 'Important' The base notes which instead have the label 'Unimportant'
-     * will also be returned. To prevent this, we use [Transformations.map] and
+     * will also be returned. To prevent this, we use [map] and
      * filter the result accordingly.
      */
     fun getBaseNotesByLabel(label: String): LiveData<List<BaseNote>> {
         val result = getBaseNotesByLabel(label, Folder.NOTES)
-        return Transformations.map(result) { list -> list.filter { baseNote -> baseNote.labels.contains(label) } }
+        return result.map { list -> list.filter { baseNote -> baseNote.labels.contains(label) } }
     }
 
     @Query("""SELECT * FROM BaseNote WHERE folder = :folder
@@ -228,7 +287,7 @@ abstract class BaseNoteDao {
     abstract fun getBaseNotesByLabelStored(folder: Folder): LiveData<List<BaseNote>>
 
     fun getBaseNotesByLabel(label: String, folder: Folder): LiveData<List<BaseNote>> =
-        Transformations.map(getBaseNotesByLabelStored(folder)) { it.opened() }
+        getBaseNotesByLabelStored(folder).mapOnIo { it.opened() }
 
 
     suspend fun getListOfBaseNotesByLabel(label: String): List<BaseNote> {
@@ -242,9 +301,13 @@ abstract class BaseNoteDao {
     suspend fun getListOfBaseNotesByLabelImpl(label: String): List<BaseNote> = getListOfBaseNotesByLabelStored().opened()
 
 
-    fun getBaseNotesByKeyword(keyword: String, folder: Folder): LiveData<List<BaseNote>> {
-        val result = getBaseNotesByKeywordImpl(keyword, folder)
-        return Transformations.map(result) { list -> list.filter { baseNote -> matchesKeyword(baseNote, keyword) } }
+    /** [titleOnly] decide qué notas (las que tienen PIN) se buscan solo por su título. */
+    fun getBaseNotesByKeyword(
+        keyword: String, folder: Folder, titleOnly: (BaseNote) -> Boolean = { false }
+    ): LiveData<List<BaseNote>> = getBaseNotesByKeywordStored(folder).mapOnIo { stored ->
+        stored.opened().filter { note ->
+            if (titleOnly(note)) note.title.contains(keyword, true) else matchesKeyword(note, keyword)
+        }
     }
 
     @Query("""SELECT * FROM BaseNote WHERE folder = :folder
@@ -252,9 +315,6 @@ abstract class BaseNoteDao {
             (SELECT id FROM NotebookFolder WHERE passwordHash != ''))
         ORDER BY pinned DESC, timestamp DESC""")
     abstract fun getBaseNotesByKeywordStored(folder: Folder): LiveData<List<BaseNote>>
-
-    fun getBaseNotesByKeywordImpl(keyword: String, folder: Folder): LiveData<List<BaseNote>> =
-        Transformations.map(getBaseNotesByKeywordStored(folder)) { it.opened() }
 
 
     private fun matchesKeyword(baseNote: BaseNote, keyword: String): Boolean {

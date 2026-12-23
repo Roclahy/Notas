@@ -16,7 +16,7 @@ import com.omgodse.notally.security.SecureDatabase
 import com.omgodse.notally.security.SecureFields
 
 @TypeConverters(Converters::class)
-@Database(entities = [BaseNote::class, Label::class, NotebookFolder::class], version = 8)
+@Database(entities = [BaseNote::class, Label::class, NotebookFolder::class], version = 10)
 abstract class NotallyDatabase : RoomDatabase() {
 
     abstract fun getLabelDao(): LabelDao
@@ -45,7 +45,7 @@ abstract class NotallyDatabase : RoomDatabase() {
                 SecureFields.initialize(app)
                 SecureDatabase.verifyCompatibleHeader(app, DatabaseName)
                 val opened = Room.databaseBuilder(app, NotallyDatabase::class.java, DatabaseName)
-                    .addMigrations(Migration2, Migration3, Migration4, Migration5, Migration6, Migration7, Migration8)
+                    .addMigrations(Migration2, Migration3, Migration4, Migration5, Migration6, Migration7, Migration8, Migration9, Migration10)
                     .allowMainThreadQueries()
                     .build()
                 opened.openHelper.writableDatabase // Validar Room antes de usarla.
@@ -73,6 +73,21 @@ abstract class NotallyDatabase : RoomDatabase() {
 
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `BaseNote` ADD COLUMN `audios` TEXT NOT NULL DEFAULT `[]`")
+            }
+        }
+
+        /** Solo añade una columna; las notas existentes parten de su fecha de creación. */
+        object Migration10 : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE BaseNote ADD COLUMN modifiedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE BaseNote SET modifiedAt = timestamp")
+            }
+        }
+
+        object Migration9 : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE BaseNote ADD COLUMN uuid TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE BaseNote SET uuid = lower(hex(randomblob(16))) WHERE uuid = ''")
             }
         }
 

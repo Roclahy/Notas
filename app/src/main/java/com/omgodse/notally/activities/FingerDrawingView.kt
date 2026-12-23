@@ -26,8 +26,6 @@ class FingerDrawingView(context: Context) : View(context) {
         strokeWidth = this@FingerDrawingView.strokeWidth
     }
 
-    fun setGoldInk() { ink = Color.rgb(241,196,91) }
-    fun setWhiteInk() { ink = Color.WHITE }
     fun setInkColor(color: Int) { ink = color }
     fun undo() {
         if (strokes.isNotEmpty()) {

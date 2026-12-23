@@ -16,25 +16,25 @@
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
         android:text="@string/delete"
-        android:textColor="?attr/colorSurface"
-        app:backgroundTint="?attr/colorOnSurface"
+        android:textColor="@android:color/white"
+        app:backgroundTint="@color/NotasDangerFill"
         app:cornerRadius="0dp"
         app:gravity="left" />
 
     <RelativeLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:paddingStart="16dp"
-        android:paddingEnd="0dp">
+        android:paddingStart="11dp"
+        android:paddingEnd="8dp">
 
         <CheckBox
             android:id="@+id/CheckBox"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:gravity="center"
             android:button="@drawable/notas_round_checkbox"
-            android:buttonTint="@color/NotasGold"
+            android:buttonTint="@color/NotasGoldInk"
             android:layout_alignParentStart="true"
-            android:layout_centerVertical="true"
             android:minWidth="0dp"
             android:minHeight="0dp" />
 
@@ -42,28 +42,35 @@
             android:id="@+id/EditText"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_centerVertical="true"
             android:layout_toStartOf="@id/DragHandle"
             android:layout_toEndOf="@id/CheckBox"
             android:background="@null"
             android:hint="@string/item"
             android:imeOptions="actionNext"
             android:inputType="textMultiLine"
-            android:padding="8dp"
-            android:minHeight="48dp"
+            android:fontFamily="@font/notas_sans"
+            android:gravity="center_vertical"
+            android:includeFontPadding="false"
+            android:letterSpacing="0"
+            android:lineSpacingMultiplier="1.2"
+            android:minHeight="44dp"
+            android:paddingStart="6dp"
+            android:paddingTop="11dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="11dp"
             android:textAppearance="?attr/textAppearanceBody1" />
 
         <ImageButton
             android:id="@+id/DragHandle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
             android:layout_alignParentEnd="true"
-            android:layout_centerVertical="true"
-            android:background="?attr/selectableItemBackground"
+            android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/drag_handle"
-            android:padding="8dp"
+            android:padding="11dp"
+            android:scaleType="fitCenter"
             app:srcCompat="@drawable/drag_handle"
-            app:tint="?attr/colorControlNormal" />
+            app:tint="@color/NotasMuted" />
 
     </RelativeLayout>
 

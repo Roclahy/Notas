@@ -7,11 +7,7 @@ import kotlin.math.max
 
 /**
  * Ajusta las áreas interactivas sin abandonar edge-to-edge.
- *
- * Para Inicio, root es DrawerLayout y content es su RelativeLayout central.
- * El DrawerLayout conserva su tamaño de ventana completa; el cajón de
- * navegación gestiona sus propios insets. Para otras pantallas ambos son
- * la misma vista. Esto evita mezclar padding del cajón con la cabecera.
+ * Inicio gestiona los suyos en MainActivity.
  */
 internal object NotasEdgeInsets {
     fun install(root: View, content: View = root, includeKeyboard: Boolean) {
@@ -39,8 +35,7 @@ internal object NotasEdgeInsets {
                 right + bars.right,
                 bottom + max(bars.bottom, keyboard)
             )
-            // No consumir: el NavigationView y otros hijos pueden necesitar
-            // sus propios insets.
+            // No consumir: otros hijos pueden necesitar sus propios insets.
             insets
         }
 

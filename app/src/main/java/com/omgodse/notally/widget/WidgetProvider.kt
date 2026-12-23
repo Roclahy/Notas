@@ -4,150 +4,109 @@ import android.app.Application
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
 import com.omgodse.notally.R
-import com.omgodse.notally.activities.ConfigureWidget
 import com.omgodse.notally.activities.MakeList
 import com.omgodse.notally.activities.TakeNote
 import com.omgodse.notally.miscellaneous.Constants
-import com.omgodse.notally.miscellaneous.Operations
 import com.omgodse.notally.preferences.Preferences
 import com.omgodse.notally.room.NotallyDatabase
-import kotlinx.coroutines.DelicateCoroutinesApi
+import com.omgodse.notally.room.Type
+import com.omgodse.notally.security.PinSecurity
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
+/** Stickie 2x2. Muestra una vista previa solo de notas sin protección. */
 class WidgetProvider : AppWidgetProvider() {
+    override fun onDeleted(context: Context, ids: IntArray) {
+        val prefs = Preferences.getInstance(context.applicationContext as Application)
+        ids.forEach(prefs::deleteWidget)
+    }
 
-    @OptIn(DelicateCoroutinesApi::class)
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-
-        when (intent.action) {
-            ACTION_NOTES_MODIFIED -> {
-                val noteIds = intent.getLongArrayExtra(EXTRA_MODIFIED_NOTES)
-                if (noteIds != null) {
-                    updateWidgets(context, noteIds)
-                }
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val pending = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                ids.forEach { renderWidget(context, manager, it) }
+            } finally {
+                pending.finish()
             }
-            ACTION_OPEN_NOTE -> openActivity(context, intent, TakeNote::class.java)
-            ACTION_OPEN_LIST -> openActivity(context, intent, MakeList::class.java)
-            ACTION_CHECKED_CHANGED -> {
-                val noteId = intent.getLongExtra(Constants.SelectedBaseNote, 0)
-                val position = intent.getIntExtra(EXTRA_POSITION, 0)
-                val checked = intent.getBooleanExtra(RemoteViews.EXTRA_CHECKED, false)
-
-                val database = NotallyDatabase.getDatabase(context.applicationContext as Application)
-                val pendingResult = goAsync()
-                GlobalScope.launch {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            database.getBaseNoteDao().updateChecked(noteId, position, checked)
-                        } finally {
-                            updateWidgets(context, longArrayOf(noteId))
-                            pendingResult.finish()
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun updateWidgets(context: Context, noteIds: LongArray) {
-        val app = context.applicationContext as Application
-        val preferences = Preferences.getInstance(app)
-
-        val manager = AppWidgetManager.getInstance(context)
-        val updatableWidgets = preferences.getUpdatableWidgets(noteIds)
-
-        updatableWidgets.forEach { pair -> updateWidget(context, manager, pair.first, pair.second) }
-    }
-
-    private fun openActivity(context: Context, originalIntent: Intent, clazz: Class<*>) {
-        val id = originalIntent.getLongExtra(Constants.SelectedBaseNote, 0)
-        val intent = Intent(context, clazz)
-        intent.putExtra(Constants.SelectedBaseNote, id)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-    }
-
-
-    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-        val app = context.applicationContext as Application
-        val preferences = Preferences.getInstance(app)
-
-        appWidgetIds.forEach { id -> preferences.deleteWidget(id) }
-    }
-
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        val app = context.applicationContext as Application
-        val preferences = Preferences.getInstance(app)
-
-        appWidgetIds.forEach { id ->
-            val noteId = preferences.getWidgetData(id)
-            updateWidget(context, appWidgetManager, id, noteId)
         }
     }
 
     companion object {
+        fun updateWidget(context: Context, manager: AppWidgetManager, id: Int) {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                renderWidget(context.applicationContext, manager, id)
+            }
+        }
 
-        fun updateWidget(context: Context, manager: AppWidgetManager, id: Int, noteId: Long) {
-            // Widgets displaying the same note share the same factory since only the noteId is embedded
-            val intent = Intent(context, WidgetService::class.java)
-            intent.putExtra(Constants.SelectedBaseNote, noteId)
-            Operations.embedIntentExtras(intent)
+        private fun renderWidget(context: Context, manager: AppWidgetManager, id: Int) {
+            val app = context.applicationContext as Application
+            val prefs = Preferences.getInstance(app)
+            val layout = when (prefs.getWidgetTheme(id)) {
+                "light" -> R.layout.sticky_widget_light
+                "dark" -> R.layout.sticky_widget_dark
+                "amoled" -> R.layout.sticky_widget_amoled
+                else -> R.layout.sticky_widget
+            }
+            val views = RemoteViews(context.packageName, layout)
+            val noteId = prefs.getWidgetData(id)
+            val note = if (noteId > 0) {
+                NotallyDatabase.getDatabase(app).getBaseNoteDao().get(noteId)
+            } else null
+            val protectedFolder = note?.notebookId?.takeIf { it > 0L }?.let {
+                NotallyDatabase.getDatabase(app).getNotebookFolderDao().getNow(it)
+                    ?.passwordHash?.isNotBlank() == true
+            } ?: false
+            val locked = (noteId > 0L && PinSecurity.noteLocked(context, noteId)) || protectedFolder
 
-            val view = RemoteViews(context.packageName, R.layout.widget)
-            view.setRemoteAdapter(R.id.ListView, intent)
-            view.setEmptyView(R.id.ListView, R.id.Empty)
+            val heading = when {
+                locked -> context.getString(R.string.sticky_locked)
+                note?.title?.isNotBlank() == true -> note.title
+                else -> context.getString(R.string.internal_app_name)
+            }
+            val preview = when {
+                locked -> context.getString(R.string.sticky_locked_hint)
+                note == null -> context.getString(R.string.sticky_hint)
+                note.type == Type.LIST -> note.items.joinToString("\n") { it.body }
+                else -> note.body
+            }.take(400).ifBlank { context.getString(R.string.sticky_hint) }
+            views.setTextViewText(R.id.StickyTitle, heading)
+            views.setTextViewText(R.id.StickyHint, preview)
 
-            val selectNote = getSelectNoteIntent(context, id)
-            view.setOnClickPendingIntent(R.id.Empty, selectNote)
+            val target = if (note?.type == Type.LIST) MakeList::class.java
+                else TakeNote::class.java
+            val open = Intent(context, target)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (note != null) open.putExtra(Constants.SelectedBaseNote, note.id)
+            val openIntent = PendingIntent.getActivity(context, id, open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            views.setOnClickPendingIntent(R.id.StickyCard, openIntent)
 
-            val openNote = getOpenNoteIntent(context, noteId)
-            view.setPendingIntentTemplate(R.id.ListView, openNote)
-
-            manager.updateAppWidget(id, view)
-            manager.notifyAppWidgetViewDataChanged(id, R.id.ListView)
+            val add = Intent(context, TakeNote::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val addIntent = PendingIntent.getActivity(context, id xor 0x2B2B, add,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            views.setOnClickPendingIntent(R.id.StickyAction, addIntent)
+            manager.updateAppWidget(id, views)
         }
 
         fun sendBroadcast(app: Application, ids: LongArray) {
-            val intent = Intent(app, WidgetProvider::class.java)
-            intent.action = ACTION_NOTES_MODIFIED
-            intent.putExtra(EXTRA_MODIFIED_NOTES, ids)
-            app.sendBroadcast(intent)
+            val manager = AppWidgetManager.getInstance(app)
+            val component = ComponentName(app, WidgetProvider::class.java)
+            val prefs = Preferences.getInstance(app)
+            val relevant = prefs.getUpdatableWidgets(ids).map { it.first }.toSet()
+            manager.getAppWidgetIds(component).forEach {
+                if (ids.isEmpty() || it in relevant)
+                    updateWidget(app, manager, it)
+            }
         }
-
         fun sendBroadcast(app: Application, id: Long) = sendBroadcast(app, longArrayOf(id))
-
-        // Each widget has it's own intent since the widget id is embedded
-        private fun getSelectNoteIntent(context: Context, id: Int): PendingIntent {
-            val intent = Intent(context, ConfigureWidget::class.java)
-            intent.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
-            Operations.embedIntentExtras(intent)
-            val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            return PendingIntent.getActivity(context, 0, intent, flags)
-        }
-
-        private fun getOpenNoteIntent(context: Context, noteId: Long): PendingIntent {
-            val intent = Intent(context, WidgetProvider::class.java)
-            intent.putExtra(Constants.SelectedBaseNote, noteId)
-            Operations.embedIntentExtras(intent)
-            val flags = PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT or Intent.FILL_IN_ACTION
-            return PendingIntent.getBroadcast(context, 0, intent, flags)
-        }
-
-        private const val EXTRA_MODIFIED_NOTES = "com.omgodse.notally.EXTRA_MODIFIED_NOTES"
-        private const val ACTION_NOTES_MODIFIED = "com.omgodse.notally.ACTION_NOTE_MODIFIED"
-
-        const val ACTION_OPEN_NOTE = "com.omgodse.notally.ACTION_OPEN_NOTE"
-        const val ACTION_OPEN_LIST = "com.omgodse.notally.ACTION_OPEN_LIST"
-
-        const val ACTION_CHECKED_CHANGED = "com.omgodse.notally.ACTION_CHECKED_CHANGED"
-        const val EXTRA_POSITION = "com.omgodse.notally.EXTRA_POSITION"
     }
 }

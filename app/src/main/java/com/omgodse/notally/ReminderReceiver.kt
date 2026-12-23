@@ -1,5 +1,6 @@
 package com.omgodse.notally
 
+import com.omgodse.notally.room.Folder
 import android.app.AlarmManager
 import android.app.Application
 import android.app.Notification
@@ -20,6 +21,7 @@ import com.omgodse.notally.room.IdReminder
 import com.omgodse.notally.room.NotallyDatabase
 import com.omgodse.notally.room.Reminder
 import com.omgodse.notally.room.Type
+import com.omgodse.notally.security.PinSecurity
 import java.util.Calendar
 import kotlin.math.min
 
@@ -37,7 +39,8 @@ class ReminderReceiver : BroadcastReceiver() {
             val id = intent.getLongExtra(Constants.SelectedBaseNote, 0)
             val database = NotallyDatabase.getDatabase(context.applicationContext as Application)
             val baseNote = database.getBaseNoteDao().get(id)
-            if (baseNote != null) {
+            // Una nota en la papelera no avisa; al restaurarla se reprograma.
+            if (baseNote != null && baseNote.folder != Folder.DELETED) {
                 sendNotification(context, baseNote)
                 if (baseNote.reminder != null && baseNote.reminder.frequency != Frequency.ONCE) {
                     val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -82,7 +85,7 @@ class ReminderReceiver : BroadcastReceiver() {
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channelId = "com.omgodse.reminders"
-                val channel = NotificationChannel(channelId, "Reminders", NotificationManager.IMPORTANCE_HIGH)
+                val channel = NotificationChannel(channelId, context.getString(R.string.notas_channel_reminders), NotificationManager.IMPORTANCE_HIGH)
                 manager.createNotificationChannel(channel)
                 builder.setChannelId(channelId)
             } else {
@@ -94,17 +97,24 @@ class ReminderReceiver : BroadcastReceiver() {
             builder.setShowWhen(true)
             builder.setAutoCancel(true)
 
-            val title = baseNote.title
+            val protectedFolder = baseNote.notebookId.takeIf { it > 0L }?.let {
+                NotallyDatabase.getDatabase(context.applicationContext as Application)
+                    .getNotebookFolderDao().getNow(it)?.passwordHash?.isNotBlank() == true
+            } ?: false
+            // Una nota con PIN o en carpeta protegida no revela su contenido
+            // en la pantalla de bloqueo.
+            val hidden = PinSecurity.noteLocked(context, baseNote.id) || protectedFolder
+            val title = if (hidden) "" else baseNote.title
             val body: String
             val empty: String
             when (baseNote.type) {
                 Type.NOTE -> {
-                    body = baseNote.body
-                    empty = context.getString(R.string.empty_note)
+                    body = if (hidden) "" else baseNote.body
+                    empty = context.getString(if (hidden) R.string.locked_note else R.string.empty_note)
                 }
                 Type.LIST -> {
-                    body = Operations.getBody(baseNote.items)
-                    empty = context.getString(R.string.empty_list)
+                    body = if (hidden) "" else Operations.getBody(baseNote.items)
+                    empty = context.getString(if (hidden) R.string.locked_note else R.string.empty_list)
                 }
             }
             if (title.isNotEmpty() || body.isNotEmpty()) {
@@ -114,7 +124,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 if (body.isNotEmpty()) {
                     builder.setContentText(body)
                     val style = Notification.BigTextStyle()
-                    style.bigText(baseNote.body)
+                    style.bigText(body)
                     builder.setStyle(style)
                 }
             } else builder.setContentTitle(empty)
@@ -254,6 +264,21 @@ class ReminderReceiver : BroadcastReceiver() {
             return calendar.timeInMillis
         }
 
+
+        /** Ajusta las alarmas al estado actual de cada nota (papelera, restaurada o sin aviso). */
+        fun sync(app: Application, ids: LongArray) {
+            val manager = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val dao = NotallyDatabase.getDatabase(app).getBaseNoteDao()
+            val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()
+            ids.forEach { id ->
+                val note = dao.get(id)
+                deleteReminders(app, manager, listOf(id))
+                val reminder = note?.reminder
+                if (reminder != null && note.folder != Folder.DELETED && allowed) {
+                    rescheduleReminders(app, manager, listOf(IdReminder(id, reminder)))
+                }
+            }
+        }
 
         fun deleteReminders(context: Context, manager: AlarmManager, ids: List<Long>) {
             ids.forEach { id ->

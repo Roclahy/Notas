@@ -1,6 +1,7 @@
 package com.omgodse.notally.activities
 
 import android.os.Bundle
+import com.omgodse.notally.miscellaneous.goldInk
 import android.content.Context
 import com.omgodse.notally.preferences.RoseLanguage
 import android.os.Build
@@ -17,7 +18,10 @@ import android.content.res.ColorStateList
 import android.view.WindowManager
 import com.omgodse.notally.security.PinSecurity
 import com.omgodse.notally.security.PinDialogs
+import com.omgodse.notally.security.BiometricSecurity
 import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import com.omgodse.notally.R
 import com.omgodse.notally.preferences.Preferences
 
@@ -34,27 +38,23 @@ open class NotasBaseActivity : AppCompatActivity() {
 
     protected open fun onAppAccessGranted() {}
 
+    protected open val amoledTheme = R.style.AppThemeAmoled
+
     override fun onContentChanged() {
         super.onContentChanged()
-        // El DrawerLayout de Inicio ocupa toda la ventana (también detrás
-        // de las barras). Solo su contenido principal necesita la zona segura:
-        // dar padding al DrawerLayout entero desplazaba también el cajón y
-        // podía dejar la cabecera debajo de las notificaciones en Android 14.
-        val container = findViewById<ViewGroup>(android.R.id.content)
-        container?.getChildAt(0)?.let { root ->
-            val safeContent = if (this is MainActivity) {
-                root.findViewById<View>(R.id.RelativeLayout) ?: root
-            } else root
-            NotasEdgeInsets.install(
-                root = root,
-                content = safeContent,
-                includeKeyboard = this is NotallyActivity
-            )
+        // Inicio reparte sus propios márgenes: su contenido llega hasta el borde inferior.
+        val root = findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0) ?: return
+        if (this !is MainActivity) {
+            // El fondo del editor va dentro de su contenedor animado: los márgenes se aplican ahí.
+            val content = if (root is com.omgodse.notally.view.RevealLayout) root.getChildAt(0) else root
+            NotasEdgeInsets.install(root, content, includeKeyboard = this is NotallyActivity)
         }
+        NotasStretchOverscroll.install(root)
     }
 
     override fun onResume() {
         super.onResume()
+        if (pinOverlay != null) return
         if (PinSecurity.appEnabled(this) && !PinSecurity.appUnlocked) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
             val content = window.decorView as ViewGroup
@@ -69,7 +69,7 @@ open class NotasBaseActivity : AppCompatActivity() {
             }
             val lock = ImageView(this).apply {
                 setImageResource(R.drawable.notas_lock)
-                imageTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
+                imageTintList = ColorStateList.valueOf(this@NotasBaseActivity.goldInk)
             }
             overlay.addView(lock, LinearLayout.LayoutParams(dp(64),dp(64)))
             val name = TextView(this).apply {
@@ -84,18 +84,20 @@ open class NotasBaseActivity : AppCompatActivity() {
                 setText(R.string.lock_screen_hint)
                 gravity = Gravity.CENTER
                 textSize = 14f
-                setTextColor(0xFFF1C45B.toInt())
+                setTextColor(this@NotasBaseActivity.goldInk)
             }
             overlay.addView(helper)
             content.addView(overlay, ViewGroup.LayoutParams(-1, -1))
             pinOverlay = overlay
-            PinDialogs.check(this, "pin:app", onVerified = {
+            val granted = {
                 PinSecurity.appUnlocked = true
                 content.removeView(overlay)
                 pinOverlay = null
                 window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 onAppAccessGranted()
-            }, onCancel = { finish() })
+            }
+            PinDialogs.check(this, "pin:app", onVerified = granted,
+                onCancel = { finish() })
         } else {
             onAppAccessGranted()
         }
@@ -103,9 +105,20 @@ open class NotasBaseActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val appearance = Preferences.getInstance(application)
         when {
-            appearance.isAmoledTheme() -> setTheme(R.style.AppThemeAmoled)
+            appearance.isAmoledTheme() -> setTheme(amoledTheme)
         }
         super.onCreate(savedInstanceState)
+        // Los fragments se inflan despues de setContentView.
+        supportFragmentManager.registerFragmentLifecycleCallbacks(
+            object : FragmentManager.FragmentLifecycleCallbacks() {
+                override fun onFragmentViewCreated(
+                    fm: FragmentManager, f: Fragment, v: View,
+                    savedInstanceState: Bundle?
+                ) {
+                    NotasStretchOverscroll.install(v)
+                }
+            }, true
+        )
         // Edge-to-edge también en Android 7-14: dibujo por detrás de las
         // barras del sistema; cada pantalla aplicará sus propios insets.
         WindowCompat.setDecorFitsSystemWindows(window, false)

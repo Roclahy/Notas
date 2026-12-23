@@ -78,22 +78,68 @@ object Converters {
 
     @TypeConverter
     fun jsonToSpans(json: String): List<SpanRepresentation> {
-        val iterable = JSONArray(SecureFields.open(json, "spans")).iterable<JSONObject>()
-        return iterable.map { jsonObject ->
-            val bold = jsonObject.getSafeBoolean("bold")
-            val link = jsonObject.getSafeBoolean("link")
-            val italic = jsonObject.getSafeBoolean("italic")
-            val monospace = jsonObject.getSafeBoolean("monospace")
-            val strikethrough = jsonObject.getSafeBoolean("strikethrough")
-            val start = jsonObject.getInt("start")
-            val end = jsonObject.getInt("end")
-            val url = jsonObject.optString("url").takeIf { it.isNotBlank() }
-            SpanRepresentation(bold, link, italic, monospace, strikethrough, start, end, url)
+        // Los vínculos son metadatos de presentación: si uno está dañado,
+        // JAMÁS impedir que se abran las notas, ni borrar el campo de Room.
+        val array = try {
+            JSONArray(SecureFields.open(json, "spans"))
+        } catch (error: Exception) {
+            android.util.Log.e("NotasLinkRecovery", "Unable to read span metadata: ${error.javaClass.simpleName}")
+            return emptyList()
         }
+        val result = ArrayList<SpanRepresentation>(minOf(array.length(), 8192))
+        for (index in 0 until minOf(array.length(), 8192)) {
+            try {
+                val raw = array.opt(index)
+                val item = when (raw) {
+                    is JSONObject -> raw
+                    // Support a legacy JSON-string object if one was produced by
+                    // a previous build; no note content is logged.
+                    is String -> {
+                        if (raw.length > 16_384) throw JSONException("Oversized legacy span")
+                        val recovered = JSONObject(raw)
+                        recovered
+                    }
+                    else -> {
+                        // Old spansToJSONArray() returned null when imageName was
+                        // absent because the last expression was a nullable let.
+                        // A null has no link destination that can be recovered.
+                        continue
+                    }
+                }
+                val start = item.getInt("start")
+                val end = item.getInt("end")
+                if (start < 0 || end <= start || end > 1_000_000) continue
+                val url = item.optString("url").takeIf { it.isNotBlank() && it.length <= 4096 }
+                val imageName = item.optString("imageName").takeIf { it.isNotBlank() }
+                result.add(SpanRepresentation(
+                    item.getSafeBoolean("bold"),
+                    item.getSafeBoolean("link"),
+                    item.getSafeBoolean("italic"),
+                    item.getSafeBoolean("monospace"),
+                    item.getSafeBoolean("strikethrough"),
+                    start, end, url,
+                    item.optBoolean("highlighted", false), imageName
+                ))
+            } catch (error: Exception) {
+                android.util.Log.w("NotasLinkRecovery", "Skipping malformed display span #$index")
+            }
+        }
+        return result
     }
 
     @TypeConverter
-    fun spansToJson(list: List<SpanRepresentation>) = SecureFields.seal(spansToJSONArray(list).toString(), "spans")
+    fun spansToJson(list: List<SpanRepresentation>): String {
+        val array = spansToJSONArray(list)
+        // Fail the save rather than silently replace links with a JSON null.
+        // Verify the actual encoded representation, not just the in-memory list.
+        val encoded = array.toString()
+        val decoded = JSONArray(encoded)
+        check(decoded.length() == list.size &&
+            (0 until decoded.length()).all { decoded.optJSONObject(it) != null }) {
+            "The note spans could not be serialized as JSON objects"
+        }
+        return SecureFields.seal(encoded, "spans")
+    }
 
 
     @TypeConverter
@@ -120,7 +166,10 @@ object Converters {
     }
 
     fun spansToJSONArray(list: List<SpanRepresentation>): JSONArray {
-        val objects = list.map { representation ->
+        // NEVER use list.map { ... last nullable expression ... } here.
+        // It used to produce a list of nulls for every span without imageName.
+        val array = JSONArray()
+        for (representation in list) {
             val jsonObject = JSONObject()
             jsonObject.put("bold", representation.bold)
             jsonObject.put("link", representation.link)
@@ -130,8 +179,11 @@ object Converters {
             jsonObject.put("start", representation.start)
             jsonObject.put("end", representation.end)
             representation.url?.let { jsonObject.put("url", it) }
+            if (representation.highlighted) jsonObject.put("highlighted", true)
+            representation.imageName?.let { jsonObject.put("imageName", it) }
+            array.put(jsonObject)
         }
-        return JSONArray(objects)
+        return array
     }
 
     private fun JSONObject.getSafeBoolean(name: String): Boolean {

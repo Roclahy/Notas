@@ -19,6 +19,19 @@ object SecureFields {
     private const val prefix = "RSE1:"
     @Volatile private var cachedKey: SecretKey? = null
 
+    /**
+     * Texto ya descifrado en este proceso, indexado por su texto cifrado (cada guardado
+     * usa una IV nueva, así que nunca queda obsoleto). Evita repetir operaciones de
+     * Keystore para Inicio, archivo, papelera, búsqueda y sincronización.
+     * Vive solo en memoria y está acotado.
+     */
+    private val opened = object : android.util.LruCache<Pair<String, String>, String>(
+        (Runtime.getRuntime().maxMemory() / 24).coerceIn(1L shl 20, 12L shl 20).toInt()
+    ) {
+        override fun sizeOf(key: Pair<String, String>, value: String) =
+            2 * (key.first.length + value.length) + 64
+    }
+
     fun initialize(app: Application) {
         key()
     }
@@ -54,12 +67,15 @@ object SecureFields {
 
     fun open(value: String, field: String): String {
         if (!value.startsWith(prefix)) return value // Legacy plaintext migration only.
+        val cacheKey = value to field
+        opened.get(cacheKey)?.let { return it }
         val bytes = Base64.decode(value.removePrefix(prefix), Base64.NO_WRAP)
         require(bytes.size >= 28) { "Incomplete encrypted field" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
         cipher.updateAAD(field.toByteArray(Charsets.UTF_8))
         return String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+            .also { opened.put(cacheKey, it) }
     }
 
     fun isSealed(value: String): Boolean = value.startsWith(prefix)

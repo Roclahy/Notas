@@ -5,6 +5,8 @@ import android.text.Editable
 import android.text.InputType
 import android.text.Spannable
 import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import com.omgodse.notally.view.InlineImageRefSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
@@ -27,6 +29,8 @@ fun String.applySpans(representations: List<SpanRepresentation>): Editable {
     val editable = Editable.Factory.getInstance().newEditable(this)
     representations.forEach { representation ->
         val (bold, link, italic, monospace, strikethrough, start, end) = representation
+        // Un enlace corrupto nunca debe romper una lista o su editor.
+        if (start < 0 || end <= start || start >= editable.length) return@forEach
         try {
             if (bold) {
                 editable.setSpan(StyleSpan(Typeface.BOLD), start, end)
@@ -35,14 +39,28 @@ fun String.applySpans(representations: List<SpanRepresentation>): Editable {
                 editable.setSpan(StyleSpan(Typeface.ITALIC), start, end)
             }
             if (link) {
-                val url = representation.url ?: getURL(start, end)
-                editable.setSpan(URLSpan(url), start, end)
+                // Los enlaces a notas usan siempre el ID guardado. Sólo
+                // enlaces WEB legados pueden reconstruirse desde su texto.
+                val saved = representation.url?.takeIf { it.isNotBlank() }
+                val guessed = if (saved == null) getURL(start, end) else null
+                val fallback = guessed?.takeIf {
+                    val uri = android.net.Uri.parse(it)
+                    uri.scheme in setOf("https", "http", "mailto", "tel")
+                }
+                val url = saved ?: fallback
+                if (url != null) editable.setSpan(URLSpan(url), start, end)
             }
             if (monospace) {
                 editable.setSpan(TypefaceSpan("monospace"), start, end)
             }
             if (strikethrough) {
                 editable.setSpan(StrikethroughSpan(), start, end)
+            }
+            if (representation.highlighted) {
+                editable.setSpan(BackgroundColorSpan(0x77F1C45B), start, end)
+            }
+            representation.imageName?.let { name ->
+                editable.setSpan(InlineImageRefSpan(name), start, end)
             }
         } catch (exception: Exception) {
             exception.printStackTrace()

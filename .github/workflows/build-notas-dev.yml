@@ -1,10 +1,35 @@
-name: Build Notas 1.4.2 (106) - cifrado nativo y Google Drive
+name: Build Notas 1.5.0 (135)
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - work/notas-143-ui-security-widget
+      - work/notas-144-polish-lock-widget
+      - work/notas-145-editor-backup
+      - work/notas-146-header-metadata
+      - work/notas-147-calendar-fix
+      - work/notas-148-calendar-vector-fix
+      - work/notas-149-calendar-raster-fix
+      - work/notas-150-metadata-alignment
+      - work/notas-151-stretch-overscroll
+      - work/notas-152-independent-card-heights
+      - work/notas-153-skip-empty-drafts
+      - work/notas-154-grid-spacing
+      - work/notas-155-creation-time-metadata
+      - work/notas-157-critical-link-recovery
+      - work/notas-158-safe-links-bulk-smart-color
+      - work/notas-link-persistence-fix
+      - work/notas-120-durable-links
+      - work/notas-1423-link-diagnostics
+      - work/notas-1423-json-span-fix
+      - work/notas-1423-crash-anr-reports
+      - work/notas-1424-rename-folders
+      - work/notas-1425-restore-header-photo-rgb
+      - work/notas-1426-folder-grid-crash-fix
+      - work/notas-1427-grid-position-regression
+      - work/notas-150-preview-right-insets
     paths:
       - .github/workflows/build-notas-dev.yml
       - app/**
@@ -40,13 +65,16 @@ jobs:
       - name: Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: 'Run unit tests'
+        run: bash ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
       - name: Build installable debug APK
         run: bash ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload signed debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: notas-142-debug-installable
+          name: notas-150-debug-installable
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -56,7 +84,7 @@ jobs:
       - name: Upload unsigned optimized Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: notas-142-r8-unsigned
+          name: notas-150-r8-unsigned
           path: app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
 

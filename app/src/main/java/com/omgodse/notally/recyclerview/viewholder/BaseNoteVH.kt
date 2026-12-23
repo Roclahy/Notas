@@ -1,5 +1,10 @@
 package com.omgodse.notally.recyclerview.viewholder
 
+import com.omgodse.notally.view.Glyphs
+import com.omgodse.notally.recyclerview.SecureImages
+import com.omgodse.notally.miscellaneous.surface
+import com.omgodse.notally.miscellaneous.dp
+import com.omgodse.notally.miscellaneous.NoteDates
 import android.graphics.drawable.Drawable
 import android.app.Application
 import android.view.ViewGroup
@@ -23,6 +28,11 @@ import com.bumptech.glide.request.target.Target
 import com.omgodse.notally.R
 import com.omgodse.notally.databinding.RecyclerBaseNoteBinding
 import com.omgodse.notally.miscellaneous.Operations
+import com.omgodse.notally.miscellaneous.SmartNoteColor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.omgodse.notally.miscellaneous.applySpans
 import com.omgodse.notally.preferences.DateFormat
 import com.omgodse.notally.preferences.TextSize
@@ -47,19 +57,22 @@ class BaseNoteVH(
     maxLines: Int,
     maxTitle: Int,
     listener: ItemListener,
-    private val prettyTime: PrettyTime,
-    private val fullFormat: java.text.DateFormat,
-    private val shortFormat: java.text.DateFormat
+    private val shortFormat: java.text.DateFormat,
+    private val folderNames: Map<Long, String>
 ) : RecyclerView.ViewHolder(binding.root) {
 
     val bodySize = TextSize.getDisplayBodySize(textSize)
     private var showingLockedNote = false
+    private var activeSmartImage: String? = null
+    private var smartColorJob: Job? = null
+    // Capturados ANTES del primer bind para restaurarlos al reciclar tarjetas.
+    private val normalTitleColor = binding.Title.currentTextColor
+    private val normalNoteColor = binding.Note.currentTextColor
+    private val normalReminderColor = binding.Reminder.currentTextColor
+    private val normalItemColor = (binding.LinearLayout.getChildAt(0) as TextView).currentTextColor
 
     init {
         binding.Title.setTextSize(TypedValue.COMPLEX_UNIT_SP, TextSize.getDisplayTitleSize(textSize))
-        // Apple Notes: la fecha es metadato, menor que título y extracto.
-        binding.Date.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        binding.Date.setTextColor(ContextCompat.getColor(binding.root.context, R.color.NotasMuted))
         binding.Note.setTextSize(TypedValue.COMPLEX_UNIT_SP, bodySize)
         binding.Reminder.setTextSize(TypedValue.COMPLEX_UNIT_SP, bodySize)
 
@@ -83,21 +96,31 @@ class BaseNoteVH(
         }
     }
 
-    fun applyGroupShape(isGrid: Boolean, hasPrevious: Boolean, hasNext: Boolean) {
-        val scale = binding.root.resources.displayMetrics.density
-        val round = 18f * scale
-        val joined = 4f * scale
-        val top = if (isGrid || !hasPrevious) round else joined
-        val bottom = if (isGrid || !hasNext) round else joined
-        binding.root.shapeAppearanceModel = binding.root.shapeAppearanceModel.toBuilder()
-            .setTopLeftCornerSize(top)
-            .setTopRightCornerSize(top)
-            .setBottomLeftCornerSize(bottom)
-            .setBottomRightCornerSize(bottom)
-            .build()
-        val params = binding.root.layoutParams as? ViewGroup.MarginLayoutParams
-        if (params != null) {
-            params.bottomMargin = ((if (isGrid || !hasNext) 14f else 2f) * scale).toInt()
+    /** Vista segura cuando falla el formato; no mostrar notas protegidas. */
+    fun bindUnreadable(baseNote: BaseNote) {
+        smartColorJob?.cancel()
+        activeSmartImage = null
+        val locked = PinSecurity.noteLocked(binding.root.context, baseNote.id)
+        showingLockedNote = locked
+        binding.PreviewContent.isVisible = !locked
+        binding.LockedPreview.isVisible = locked
+        binding.LockedTitle.text = if (locked) binding.root.context.getString(R.string.locked_note) else ""
+        binding.ImageView.visibility = View.GONE
+        binding.Message.visibility = View.GONE
+        SecureImages.clear(binding.ImageView)
+        binding.LabelGroup.removeAllViews()
+        binding.Title.text = if (locked) binding.root.context.getString(R.string.locked_note)
+            else baseNote.title.ifBlank { binding.root.context.getString(R.string.untitled_note_link) }
+        binding.Note.text = ""
+        binding.Note.visibility = View.GONE
+        setColor(Color.DEFAULT)
+    }
+
+    fun applyFullSpan(alone: Boolean) {
+        val params = binding.root.layoutParams as?
+            androidx.recyclerview.widget.StaggeredGridLayoutManager.LayoutParams ?: return
+        if (params.isFullSpan != alone) {
+            params.isFullSpan = alone
             binding.root.layoutParams = params
         }
     }
@@ -107,6 +130,8 @@ class BaseNoteVH(
     }
 
     fun bind(baseNote: BaseNote, mediaRoot: File?, checked: Boolean) {
+        smartColorJob?.cancel()
+        activeSmartImage = null
         updateCheck(checked)
         val locked = PinSecurity.noteLocked(binding.root.context, baseNote.id)
         showingLockedNote = locked
@@ -120,7 +145,7 @@ class BaseNoteVH(
             }
             binding.Title.text = ""
             binding.Note.text = ""
-            Glide.with(binding.ImageView).clear(binding.ImageView)
+            SecureImages.clear(binding.ImageView)
             binding.LabelGroup.removeAllViews()
             setColor(Color.DEFAULT)
             return
@@ -134,8 +159,24 @@ class BaseNoteVH(
             Type.LIST -> bindList(baseNote.items)
         }
 
-        setDate(baseNote.timestamp)
         setColor(baseNote.color)
+        setMeta(baseNote)
+        if (baseNote.color == Color.INTELLIGENT &&
+            baseNote.images.isNotEmpty() && mediaRoot != null) {
+            val first = baseNote.images[0].name
+            val expected = "${baseNote.id}/$first"
+            activeSmartImage = expected
+            val app = binding.root.context.applicationContext as Application
+            smartColorJob = CoroutineScope(Dispatchers.Main).launch {
+                val sampled = SmartNoteColor.dominant(app, mediaRoot, first)
+                if (sampled != null && activeSmartImage == expected && !showingLockedNote) {
+                    val rgb = SmartNoteColor.actualColor(sampled)
+                    binding.root.strokeWidth = 0
+                    binding.root.setCardBackgroundColor(rgb)
+                    applySmartTextContrast(rgb)
+                }
+            }
+        }
         setImages(baseNote.images, mediaRoot)
         setReminder(baseNote.reminder)
 
@@ -168,14 +209,17 @@ class BaseNoteVH(
     private fun bindList(items: List<ListItem>) {
         val remaining = items.count { !it.checked }
         binding.Note.text = binding.root.context.resources.getQuantityString(R.plurals.task_items_summary, remaining, remaining)
-        binding.Note.visibility = if (items.isNotEmpty()) View.VISIBLE else View.GONE
+        // Las tareas ya se ven debajo; el recuento solo hace falta si están todas hechas.
+        binding.Note.visibility = if (items.isNotEmpty() && remaining == 0) View.VISIBLE else View.GONE
+        if (remaining == 0) binding.Note.setText(R.string.notas_all_done)
 
         if (items.isEmpty()) {
             binding.LinearLayout.visibility = View.GONE
         } else {
             binding.LinearLayout.visibility = View.VISIBLE
 
-            val filteredList = items.take(minOf(maxItems, 4))
+            val (filteredList, hidden) = com.omgodse.notally.recyclerview.ChecklistLayout
+                .preview(items, minOf(maxItems, binding.LinearLayout.childCount - 1))
             binding.LinearLayout.children.forEachIndexed { index, view ->
                 if (view.id != R.id.ItemsRemaining) {
                     if (index < filteredList.size) {
@@ -188,54 +232,58 @@ class BaseNoteVH(
                 }
             }
 
-            if (items.size > maxItems) {
+            if (hidden > 0) {
                 binding.ItemsRemaining.visibility = View.VISIBLE
-                binding.ItemsRemaining.text = (items.size - maxItems).toString()
+                binding.ItemsRemaining.text = binding.root.context.getString(R.string.notas_more_items, hidden)
             } else binding.ItemsRemaining.visibility = View.GONE
         }
     }
 
 
-    private fun setDate(timestamp: Long) {
-        if (dateFormat != DateFormat.none) {
-            binding.Date.visibility = View.VISIBLE
-            val date = Date(timestamp)
-            when (dateFormat) {
-                DateFormat.relative -> binding.Date.text = prettyTime.format(date)
-                DateFormat.absolute -> binding.Date.text = java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(date)
+    private fun setMeta(note: BaseNote) {
+        val context = binding.root.context
+        val meta = android.text.SpannableStringBuilder()
+        NoteDates.short(context, note.timestamp, dateFormat)?.let(meta::append)
+        val folder = folderNames[note.notebookId]
+        if (!folder.isNullOrBlank()) {
+            if (meta.isNotEmpty()) meta.append("  ·  ")
+            Glyphs.append(meta, context, R.drawable.notas_nav_folder,
+                binding.Date.currentTextColor, context.dp(13), context.dp(4))
+            meta.append(folder)
+        }
+        binding.Date.text = meta
+        binding.Date.isVisible = meta.isNotEmpty()
+    }
+
+    /** El texto vuelve a sus colores normales cuando RecyclerView recicla la tarjeta. */
+    private fun applySmartTextContrast(rgb: Int?) {
+        val foreground = if (rgb == null) normalTitleColor else SmartNoteColor.textColor(rgb)
+        val secondary = if (rgb == null) normalNoteColor
+            else androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 229)
+        val metadata = if (rgb == null)
+            ContextCompat.getColor(binding.root.context, R.color.NotasMuted)
+        else androidx.core.graphics.ColorUtils.setAlphaComponent(foreground, 211)
+        binding.Title.setTextColor(foreground)
+        binding.Note.setTextColor(secondary)
+        binding.Date.setTextColor(metadata)
+        binding.Reminder.setTextColor(if (rgb == null) normalReminderColor else secondary)
+        binding.LinearLayout.children.forEach { view ->
+            if (view is TextView) {
+                view.setTextColor(if (rgb == null) normalItemColor else secondary)
             }
-        } else binding.Date.visibility = View.GONE
+        }
     }
 
     private fun setColor(color: Color) {
         val context = binding.root.context
+        applySmartTextContrast(null)
 
-        val amoled = Preferences.getInstance(context.applicationContext as Application).isAmoledTheme()
-        if (amoled && color == Color.DEFAULT) {
-            binding.root.strokeWidth = 0
-            binding.root.cardElevation = 0f
-            binding.root.strokeColor = 0
-            binding.root.setCardBackgroundColor(ContextCompat.getColor(context, R.color.NotasSurface))
-        } else if (color == Color.DEFAULT) {
-            binding.root.strokeWidth = 0
-            binding.root.cardElevation = 0f
-            binding.root.strokeColor = 0
-            val night = (context.resources.configuration.uiMode and
-                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
-            if (night) {
-                binding.root.setCardBackgroundColor(ContextCompat.getColor(context, R.color.NotasDarkSurface))
-            } else {
-                binding.root.setCardBackgroundColor(ContextCompat.getColor(context, R.color.NotasLightCard))
-                binding.root.strokeWidth = (context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
-                binding.root.strokeColor = ContextCompat.getColor(context, R.color.NotasLightCardBorder)
-            }
-        } else {
-            binding.root.strokeWidth = 0
-            binding.root.cardElevation = 0f
-            binding.root.strokeColor = 0
-            binding.root.setCardBackgroundColor(Operations.extractColor(color, context))
-        }
+        val effectiveColor = if (color == Color.INTELLIGENT) Color.DEFAULT else color
+        binding.root.strokeWidth = 0
+        binding.root.cardElevation = 0f
+        binding.root.setCardBackgroundColor(
+            if (effectiveColor == Color.DEFAULT) context.surface
+            else Operations.extractColor(effectiveColor, context))
     }
 
     private fun setImages(images: List<Image>, mediaRoot: File?) {
@@ -243,45 +291,13 @@ class BaseNoteVH(
             binding.ImageView.visibility = View.VISIBLE
             binding.Message.visibility = View.GONE
 
-            val image = images[0]
-            val file = if (mediaRoot != null) try {
-                SecureMedia.readableFile(
-                    binding.root.context.applicationContext as Application,
-                    File(mediaRoot, image.name))
-            } catch (_: Exception) { null } else null
-
-            Glide.with(binding.ImageView)
-                .load(file)
-                .centerCrop()
-                .transition(DrawableTransitionOptions.withCrossFade())
-                .diskCacheStrategy(DiskCacheStrategy.NONE)
-                .listener(object : RequestListener<Drawable> {
-
-                    override fun onLoadFailed(
-                        e: GlideException?,
-                        model: Any?,
-                        target: Target<Drawable>?,
-                        isFirstResource: Boolean
-                    ): Boolean {
-                        binding.Message.visibility = View.VISIBLE
-                        return false
-                    }
-
-                    override fun onResourceReady(
-                        resource: Drawable?,
-                        model: Any?,
-                        target: Target<Drawable>?,
-                        dataSource: DataSource?,
-                        isFirstResource: Boolean
-                    ): Boolean {
-                        return false
-                    }
-                })
-                .into(binding.ImageView)
+            SecureImages.load(binding.ImageView, mediaRoot?.let { File(it, images[0].name) }) {
+                binding.Message.visibility = View.VISIBLE
+            }
         } else {
             binding.ImageView.visibility = View.GONE
             binding.Message.visibility = View.GONE
-            Glide.with(binding.ImageView).clear(binding.ImageView)
+            SecureImages.clear(binding.ImageView)
         }
     }
 
@@ -315,7 +331,7 @@ class BaseNoteVH(
 
     private fun handleChecked(textView: TextView, checked: Boolean) {
         if (checked) {
-            textView.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.checkbox_16, 0, 0, 0)
+            textView.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.notas_task_checkmark_circle02_small, 0, 0, 0)
         } else textView.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.checkbox_outline_16, 0, 0, 0)
     }
 }

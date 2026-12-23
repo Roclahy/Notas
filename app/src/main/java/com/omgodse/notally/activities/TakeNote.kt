@@ -1,7 +1,13 @@
 package com.omgodse.notally.activities
 
-import android.content.Intent
+import com.omgodse.notally.miscellaneous.IO
+import com.omgodse.notally.miscellaneous.dp
+import com.omgodse.notally.miscellaneous.Bullets
+import com.omgodse.notally.miscellaneous.TypingStyles
+import com.omgodse.notally.miscellaneous.TextStyle
+import android.widget.ImageButton
 import android.graphics.Typeface
+import com.omgodse.notally.miscellaneous.goldInk
 import android.net.Uri
 import android.text.Spanned
 import android.text.Editable
@@ -23,6 +29,14 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 import android.text.style.CharacterStyle
 import android.text.style.StrikethroughSpan
+import android.text.style.BackgroundColorSpan
+import android.text.style.SuggestionSpan
+import com.omgodse.notally.view.InlineImageRefSpan
+import com.omgodse.notally.view.InlineNoteImageSpan
+import com.omgodse.notally.view.InlineNoteImages
+import android.text.Selection
+import android.content.Intent
+import android.text.Spannable
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
 import android.text.style.URLSpan
@@ -41,6 +55,30 @@ import com.omgodse.notally.miscellaneous.setOnNextAction
 import com.omgodse.notally.room.Type
 
 class TakeNote : NotallyActivity(Type.NOTE) {
+    // Las notas antiguas con imágenes en el cuerpo siguen siendo legibles.
+    private var previousImageNames: Set<String>? = null
+
+    private fun renderInlineImages() {
+        val editable = binding.EnterBody.text ?: return
+        val references = editable.getSpans<InlineImageRefSpan>(0, editable.length).toList()
+        for (reference in references) {
+            val start = editable.getSpanStart(reference)
+            val end = editable.getSpanEnd(reference)
+            if (start < 0 || end <= start) continue
+            lifecycleScope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    InlineNoteImages.load(application, reference.imageName, model.imageRoot)
+                }
+                if (editable.getSpanStart(reference) == start &&
+                    editable.getSpanEnd(reference) == end) {
+                    editable.removeSpan(reference)
+                    editable.setSpan(loaded, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    binding.EnterBody.invalidate()
+                }
+            }
+        }
+    }
+
 
     override fun configureUI() {
         binding.EnterTitle.setOnNextAction {
@@ -57,7 +95,7 @@ class TakeNote : NotallyActivity(Type.NOTE) {
 
     private fun setupEditor() {
         setupMovementMethod()
-        binding.EnterBody.setLinkTextColor(0xFFF1C45B.toInt())
+        binding.EnterBody.setLinkTextColor(this@TakeNote.goldInk)
         // Los enlaces web tecleados se detectan sin modificar los vínculos
         // internos. No se añaden dependencias ni se consulta Internet.
         val autoLink = Runnable { detectWebLinks() }
@@ -70,6 +108,30 @@ class TakeNote : NotallyActivity(Type.NOTE) {
             override fun afterTextChanged(s: Editable?) {}
         })
         binding.EnterBody.post(autoLink)
+        binding.EnterBody.addTextChangedListener(typing)
+        renderInlineImages()
+        // Compatibilidad de lectura y eliminación de referencias heredadas.
+        model.images.observe(this) { images ->
+            val names = images.map { it.name }.toSet()
+            val removed = previousImageNames?.minus(names).orEmpty()
+            previousImageNames = names
+            if (removed.isNotEmpty()) {
+                val editable = binding.EnterBody.text
+                if (editable != null) {
+                    val placed = editable.getSpans<InlineNoteImageSpan>(0, editable.length)
+                        .filter { it.imageName in removed }
+                        .map { editable.getSpanStart(it) to editable.getSpanEnd(it) } +
+                        editable.getSpans<InlineImageRefSpan>(0, editable.length)
+                            .filter { it.imageName in removed }
+                            .map { editable.getSpanStart(it) to editable.getSpanEnd(it) }
+                    placed.sortedByDescending { it.first }.forEach { (start, end) ->
+                        if (start >= 0 && end > start && end <= editable.length) {
+                            editable.delete(start, end)
+                        }
+                    }
+                }
+            }
+        }
 
         binding.EnterBody.customSelectionActionModeCallback = object : ActionMode.Callback {
             override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?) = false
@@ -82,35 +144,38 @@ class TakeNote : NotallyActivity(Type.NOTE) {
                 try {
                     if (menu != null) {
                         menu.add(R.string.bold, 0) {
-                            applySpan(StyleSpan(Typeface.BOLD))
-                            mode?.finish()
-                        }
-                        menu.add(R.string.link, 0) {
-                            val range = selectedRange()
-                            mode?.finish()
-                            if (range != null) showWebLinkEditor(range.first, range.second)
-                        }
-                        menu.add(R.string.link_to_note, 0) {
-                            val range = selectedRange()
-                            mode?.finish()
-                            if (range != null) showLinkPicker("note", range.first, range.second)
-                        }
-                        menu.add(R.string.link_to_folder, 0) {
-                            val range = selectedRange()
-                            mode?.finish()
-                            if (range != null) showLinkPicker("folder", range.first, range.second)
+                            applySpan(StyleSpan(Typeface.BOLD)); mode?.finish()
                         }
                         menu.add(R.string.italic, 0) {
-                            applySpan(StyleSpan(Typeface.ITALIC))
-                            mode?.finish()
+                            applySpan(StyleSpan(Typeface.ITALIC)); mode?.finish()
                         }
                         menu.add(R.string.monospace, 0) {
-                            applySpan(TypefaceSpan("monospace"))
-                            mode?.finish()
+                            applySpan(TypefaceSpan("monospace")); mode?.finish()
                         }
                         menu.add(R.string.strikethrough, 0) {
-                            applySpan(StrikethroughSpan())
-                            mode?.finish()
+                            applySpan(StrikethroughSpan()); mode?.finish()
+                        }
+                        menu.add(R.string.link_to_note, 0) {
+                            val range = selectedRange(); mode?.finish()
+                            if (range != null) showLinkPicker(range.first, range.second)
+                        }
+                        menu.add(R.string.link, 0) {
+                            val range = selectedRange(); mode?.finish()
+                            if (range != null) showWebLinkEditor(range.first, range.second)
+                        }
+                        menu.add(R.string.notas_highlight, 0) {
+                            applySpan(BackgroundColorSpan(0x77F1C45B)); mode?.finish()
+                        }
+                        val range = selectedRange()
+                        if (range != null &&
+                            binding.EnterBody.text?.getSpans<SuggestionSpan>(range.first, range.second)
+                                ?.isNotEmpty() == true) {
+                            menu.add(R.string.notas_ignore_spelling, 0) {
+                                val text = binding.EnterBody.text
+                                text?.getSpans<SuggestionSpan>(range.first, range.second)
+                                    ?.forEach(text::removeSpan)
+                                mode?.finish()
+                            }
                         }
                         menu.add(R.string.clear_formatting, 0) {
                             removeSpans()
@@ -141,7 +206,7 @@ class TakeNote : NotallyActivity(Type.NOTE) {
             val target = stored?.takeIf { it.isNotBlank() } ?: fallback
             if (target.isNullOrBlank()) return@LinkMovementMethod
             val internal = RoseInternalLinks.parse(target)
-            if (target.startsWith("rose://") && internal == null) {
+            if (target.startsWith("rose://") && (internal == null || internal.first != "note")) {
                 Toast.makeText(this, R.string.link_target_missing, Toast.LENGTH_LONG).show()
                 return@LinkMovementMethod
             }
@@ -153,30 +218,25 @@ class TakeNote : NotallyActivity(Type.NOTE) {
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.open_link)
                 .setMessage(if (internal == null) target else
-                    getString(if (internal.first == "note") R.string.link_open_note
-                        else R.string.link_open_folder))
+                    getString(R.string.link_open_note))
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.open_link) { _, _ ->
                     if (internal != null) {
                         lifecycleScope.launch {
                             // Guardar la nota original antes de abrir otra.
                             model.saveNote()
-                            if (internal.first == "note") {
-                                val existing = withContext(Dispatchers.IO) {
-                                    NotallyDatabase.getDatabase(application).getBaseNoteDao()
-                                        .get(internal.second)
-                                }
-                                if (existing == null || existing.folder != Folder.NOTES) {
-                                    Toast.makeText(this@TakeNote, R.string.link_target_missing,
-                                        Toast.LENGTH_LONG).show()
-                                    return@launch
-                                }
-                                startActivity(Intent(this@TakeNote, TakeNote::class.java)
-                                    .putExtra(Constants.SelectedBaseNote, internal.second))
-                            } else {
-                                startActivity(Intent(this@TakeNote, MainActivity::class.java)
-                                    .putExtra(MainActivity.EXTRA_LINKED_FOLDER, internal.second))
+                            val existing = withContext(Dispatchers.IO) {
+                                NotallyDatabase.getDatabase(application).getBaseNoteDao().get(internal.second)
                             }
+                            if (existing == null || existing.folder != Folder.NOTES) {
+                                Toast.makeText(this@TakeNote, R.string.link_target_missing, Toast.LENGTH_LONG).show()
+                                return@launch
+                            }
+                            // Una lista abierta con el editor de notas se guardaría como nota vacía.
+                            val editor = if (existing.type == Type.LIST) MakeList::class.java
+                                else TakeNote::class.java
+                            startActivity(Intent(this@TakeNote, editor)
+                                .putExtra(Constants.SelectedBaseNote, internal.second))
                         }
                     } else {
                         try {
@@ -203,26 +263,53 @@ class TakeNote : NotallyActivity(Type.NOTE) {
             text.insert(start, title)
             start + title.length
         } else end
-        text.getSpans<URLSpan>(start, last).toList().forEach(text::removeSpan)
+        // Preserve adjacent links; only remove spans really overlapping this range.
+        text.getSpans<URLSpan>(start, last)
+            .filter { text.getSpanStart(it) < last && text.getSpanEnd(it) > start }
+            .toList()
+            .forEach(text::removeSpan)
         text.setSpan(URLSpan(target), start, last, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        // Span-only changes do not trigger TextWatcher.
+        model.body = text
         binding.EnterBody.setSelection(last)
         markNoteEdited()
+        // Keep the immediate save and readback verification introduced in 1.4.20.
+        lifecycleScope.launch {
+            try {
+                val savedId = model.saveNote()
+                val verified = if (savedId > 0L) {
+                    withContext(Dispatchers.IO) {
+                        NotallyDatabase.getDatabase(application).getBaseNoteDao()
+                            .get(savedId)?.spans?.any { rep ->
+                                rep.link && rep.start == start &&
+                                    rep.end == last && rep.url == target
+                            } == true
+                    }
+                } else false
+                if (!verified && !isFinishing && !isDestroyed) {
+                    Toast.makeText(this@TakeNote, R.string.link_save_failed,
+                        Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                android.util.Log.e("NotasLinkRecovery",
+                    "Immediate link save failed: " + error.javaClass.simpleName)
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@TakeNote, R.string.link_save_failed,
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
-    /** Buscar por el título de la nota o de la carpeta, siempre localmente. */
-    private fun showLinkPicker(kind: String, start: Int, end: Int) {
+    /** Enlaces con ID estable, independientes del nombre de la nota. */
+    private fun showLinkPicker(start: Int, end: Int) {
         lifecycleScope.launch {
             val entries: List<Pair<Long, String>> = withContext(Dispatchers.IO) {
                 val db = NotallyDatabase.getDatabase(application)
-                if (kind == "note") {
-                    db.getBaseNoteDao().getLinkIndex()
-                        .filter { it.id != model.id }
-                        .map { it.id to it.title.ifBlank {
-                            getString(R.string.untitled_note_link)
-                        } }
-                } else {
-                    db.getNotebookFolderDao().listOnce().map { it.id to it.name }
-                }
+                db.getBaseNoteDao().getLinkIndex()
+                    .filter { it.id > 0L && it.id != model.id }
+                    .map { it.id to it.title.ifBlank { getString(R.string.untitled_note_link) } }
             }
             val density = resources.displayMetrics.density
             fun dp(n: Int) = (n * density).toInt()
@@ -234,9 +321,9 @@ class TakeNote : NotallyActivity(Type.NOTE) {
                 hint = getString(R.string.search)
                 isSingleLine = true
                 inputType = InputType.TYPE_CLASS_TEXT
-                setCompoundDrawablesWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
+                setCompoundDrawablesWithIntrinsicBounds(R.drawable.search, 0, 0, 0)
                 compoundDrawablePadding = dp(8)
-                compoundDrawableTintList = ColorStateList.valueOf(0xFFF1C45B.toInt())
+                compoundDrawableTintList = ColorStateList.valueOf(this@TakeNote.goldInk)
             }
             column.addView(search, LinearLayout.LayoutParams(-1, dp(52)))
             val scroll = ScrollView(this@TakeNote)
@@ -246,7 +333,7 @@ class TakeNote : NotallyActivity(Type.NOTE) {
             scroll.addView(results)
             column.addView(scroll, LinearLayout.LayoutParams(-1, dp(285)))
             val dialog = MaterialAlertDialogBuilder(this@TakeNote)
-                .setTitle(if (kind == "note") R.string.link_to_note else R.string.link_to_folder)
+                .setTitle(R.string.link_to_note)
                 .setView(column)
                 .setNegativeButton(R.string.cancel, null)
                 .create()
@@ -267,16 +354,13 @@ class TakeNote : NotallyActivity(Type.NOTE) {
                         maxLines = 2
                         setPadding(dp(12), dp(14), dp(12), dp(14))
                         setCompoundDrawablesWithIntrinsicBounds(
-                            if (kind == "note") android.R.drawable.ic_menu_edit
-                                else android.R.drawable.ic_menu_agenda, 0, 0, 0)
+                            R.drawable.solar_link, 0, 0, 0)
                         compoundDrawablePadding = dp(12)
                         background = android.graphics.drawable.RippleDrawable(
-                            ColorStateList.valueOf(0x33F1C45B), null, null)
+                            ColorStateList.valueOf(androidx.core.graphics.ColorUtils.setAlphaComponent(this@TakeNote.goldInk, 0x33)), null, null)
                         setOnClickListener {
                             dialog.dismiss()
-                            val uri = if (kind == "note") RoseInternalLinks.note(id)
-                                else RoseInternalLinks.folder(id)
-                            installLink(start, end, name, uri)
+                            installLink(start, end, name, RoseInternalLinks.note(id))
                         }
                     }
                     results.addView(row, LinearLayout.LayoutParams(-1, -2))
@@ -377,16 +461,64 @@ class TakeNote : NotallyActivity(Type.NOTE) {
         }
     }
 
+    // --- Barra de formato
+
+    private val typing = TypingStyles { updateFormatButtons() }
+    private val styleButtons = LinkedHashMap<TextStyle, ImageButton>()
+
+    override fun setupFormatBar() {
+        fun style(style: TextStyle, icon: Int, name: Int) {
+            styleButtons[style] = addFormatButton(icon, name) { toggleStyle(style) }
+        }
+        style(TextStyle.BOLD, R.drawable.solar_bold, R.string.bold)
+        style(TextStyle.ITALIC, R.drawable.solar_italic, R.string.italic)
+        style(TextStyle.STRIKE, R.drawable.solar_strike, R.string.strikethrough)
+        addFormatButton(R.drawable.solar_bullets, R.string.notas_bullets) {
+            val text = binding.EnterBody.text ?: return@addFormatButton
+            val (start, end) = selectedRange() ?: return@addFormatButton
+            Bullets.toggle(text, start, end)
+        }
+        super.setupFormatBar()
+        binding.EnterBody.onSelection = { typing.forget() }
+    }
+
+    /** Con texto seleccionado cambia ese texto; sin él, lo que se escriba a continuación. */
+    private fun toggleStyle(style: TextStyle) {
+        val text = binding.EnterBody.text ?: return
+        val (start, end) = selectedRange() ?: return
+        if (start == end) {
+            binding.EnterBody.requestFocus()
+            typing.toggle(style, text, start)
+            return
+        }
+        if (style.covers(text, start, end)) style.clear(text, start, end) else style.apply(text, start, end)
+        markNoteEdited()
+        updateFormatButtons()
+    }
+
+    private fun updateFormatButtons() {
+        val text = binding.EnterBody.text ?: return
+        val (start, end) = selectedRange() ?: return
+        styleButtons.forEach { (style, button) ->
+            setFormatActive(button, typing.isActive(style, text, start, end))
+        }
+    }
+
+    override fun onFormatStateChanged() = updateFormatButtons()
+
     private fun removeSpans() {
         val selectionEnd = binding.EnterBody.selectionEnd
         val selectionStart = binding.EnterBody.selectionStart
 
         ifBothNotNullAndInvalid(selectionStart, selectionEnd) { start, end ->
             binding.EnterBody.text?.getSpans<CharacterStyle>(start, end)?.forEach { span ->
-                if (span !is MarkerSpan) {
+                if (span !is MarkerSpan &&
+                    span !is InlineNoteImageSpan && span !is InlineImageRefSpan) {
                     binding.EnterBody.text?.removeSpan(span)
                 }
             }
+            // Un cambio de solo formato no pasa por el TextWatcher.
+            markNoteEdited()
         }
     }
 
@@ -396,6 +528,7 @@ class TakeNote : NotallyActivity(Type.NOTE) {
 
         ifBothNotNullAndInvalid(selectionStart, selectionEnd) { start, end ->
             binding.EnterBody.text?.setSpan(span, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            markNoteEdited()
         }
     }
 

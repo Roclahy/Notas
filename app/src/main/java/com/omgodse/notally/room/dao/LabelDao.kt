@@ -1,7 +1,7 @@
 package com.omgodse.notally.room.dao
 
 import androidx.lifecycle.LiveData
-import androidx.lifecycle.Transformations
+import androidx.lifecycle.map
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -39,7 +39,7 @@ abstract class LabelDao {
     @Query("SELECT value FROM Label ORDER BY value")
     abstract fun rawLiveValues(): LiveData<List<String>>
     fun getAll(): LiveData<List<String>> =
-        Transformations.map(rawLiveValues()) { values ->
+        rawLiveValues().map { values ->
             values.map { it.opened() }.sortedWith(String.CASE_INSENSITIVE_ORDER)
         }
 
